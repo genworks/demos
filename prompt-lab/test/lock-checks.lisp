@@ -84,3 +84,69 @@
         (let ((*password* "x") (*unlock-token* "t")) (check "a password set is the lab locked" (locked?)))))
     (let ((failures (remove t (reverse results) :key #'cdr)))
       (list :passed (count t results :key #'cdr) :failed (length failures) :failures failures))))
+
+
+;;
+;; The lock over a locked lab's page instances (guards.lisp lock-filter),
+;; asked over HTTP: needs the lab and its sheet published at BASE.  The lab
+;; is locked for the checks' length -- its password and token set, then put
+;; back -- since the filter reads them on the server's own threads.
+;;
+;;   (prompt-lab::lock-door-checks :base "http://127.0.0.1:9080")
+;;
+
+(defun %lock-test-ask (method url &key cookie json)
+  "Values: the body (a string) and the status."
+  (multiple-value-bind (body status)
+      (net.aserve.client:do-http-request url :method method :redirect nil
+        :headers (and cookie (list (cons "Cookie" (format nil "~a=~a" *unlock-cookie* cookie))))
+        :content (and json (encode json)) :content-type (and json "application/json"))
+    (values (if (stringp body) body "") status)))
+
+(defun %lock-test-sheets ()
+  (loop for v being the hash-values of gwl::*instance-hash-table*
+        for o = (first v) when (and (find-class 'lab-sheet nil) (typep o 'lab-sheet)) collect o))
+
+(defun lock-door-checks (&key base)
+  (let ((results nil)
+        (password *password*)
+        (token *unlock-token*))
+    (macrolet ((check (name form)
+                 `(push (cons ,name (handler-case (and ,form t)
+                                      (error (e) (format nil "error: ~a" e))))
+                        results)))
+      (unwind-protect
+           (let* ((cookie "lockdoorcheck0123456789abcdef012")
+                  (before (progn (setf *password* "lock-door-check" *unlock-token* cookie)
+                                 (%lock-test-sheets)))
+                  (sheet (progn (%lock-test-ask :get (format nil "~a~a" base *url-prefix*) :cookie cookie)
+                                (first (set-difference (%lock-test-sheets) before))))
+                  (iid (and sheet (the-object sheet instance-id)))
+                  (page (format nil "~a/sessions/~a/index.html" base iid))
+                  (action (format nil "~a/gdlAction?iid=~a&fn=shade-desk" base iid)))
+             (check "a locked lab's sheet opens to its unlock cookie" iid)
+             (check "the instance's own page, without the cookie: the unlock form"
+                    (let ((body (%lock-test-ask :get page)))
+                      (and (search "type=\"password\"" body) (not (search "plIid" body)))))
+             (check "... with it, the page" (search "plIid" (%lock-test-ask :get page :cookie cookie)))
+             (check "gdlAction without the cookie: 403"
+                    (eql 403 (nth-value 1 (%lock-test-ask :post action :json (h)))))
+             (check "... with it, answered"
+                    (member (nth-value 1 (%lock-test-ask :post action :json (h) :cookie cookie)) '(200 204)))
+             (check "gdlAjax without the cookie: 403"
+                    (eql 403 (nth-value 1 (%lock-test-ask :post (format nil "~a/gdlAjax" base) :json (h "iid" iid)))))
+             (check "gdlStream without the cookie: the unlock form, no stream"
+                    (search "type=\"password\"" (%lock-test-ask :get (format nil "~a/gdlStream?iid=~a" base iid))))
+             (check "toll-pay without the cookie: 403"
+                    (eql 403 (nth-value 1 (%lock-test-ask :post (format nil "~a~a/toll-pay?iid=~a" base *url-prefix* iid)))))
+             (check "doors with keys of their own stay outside: cli, vm-idle"
+                    (notany #'lock-covered-path-p
+                            (list (format nil "~a/api/cli/deploy" *url-prefix*) (format nil "~a/api/cli/file" *url-prefix*)
+                                  (format nil "~a/api/vm-idle" *url-prefix*))))
+             (setf *password* nil)
+             (check "an open lab: the instance's page without a cookie, as before"
+                    (search "plIid" (%lock-test-ask :get page))))
+        (setf *password* password *unlock-token* token)))
+    (list :passed (count-if #'(lambda (r) (eq (cdr r) t)) results)
+          :failed (count-if-not #'(lambda (r) (eq (cdr r) t)) results)
+          :failures (remove-if #'(lambda (r) (eq (cdr r) t)) (reverse results)))))

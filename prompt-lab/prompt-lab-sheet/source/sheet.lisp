@@ -784,7 +784,7 @@ not hold."
    ;; the lab's own Datastar actions (gwl's allowlist for /gdlAction)
    (datastar-actions (list :build :review :claim :save :continue :topup :topup-full :confirm :privacy :author :author-name :closed-decide :connect-agent :agent-mode :mcp-token-new :wear-skin :shade-desk :upload :adopt
                            :deploy :undeploy :cli-token :cli-revoke :connect :open-project :push-project :deploy-project
-                           :owner-view :app-open))
+                           :owner-view :app-open :end-session))
 
    ;; ?adopt=<id>&from=<prefix>: the session of the lab at <prefix> (the
    ;; sibling, on this site) whose files this lab is offered (routing.lisp)
@@ -930,7 +930,18 @@ if(l&&l.session&&o[l.session])location.replace(~a+encodeURIComponent(l.session))
                      (:span :id "pl-doc" :class "pl-doc")
                      (:nav (str (browse-links))
                            (when *sibling-lab*
-                             (htm (:a :href (car *sibling-lab*) (esc (cdr *sibling-lab*))))))))))
+                             (htm (:a :href (car *sibling-lab*) (esc (cdr *sibling-lab*)))))
+                           ;; a private session's way out, for its author (end-session)
+                           (when *deploy-front*
+                             (htm (:button :type "button" :class "pl-download pl-end"
+                                           :style "display:none" :|data-show| "$editable"
+                                           :data-doc "End this private lab.  Your work stays on its disk and is there again when you open a new one."
+                                           :|data-on:click|
+                                           (escape-string-minimal-plus-quotes
+                                            (format nil "confirm(~a) && ~a"
+                                                    (js-string-literal "End this private lab now?  Your work stays on its disk and is there again when you open a new one.  A build in progress is cut off.")
+                                                    (the (datastar-action :end-session :options "{filterSignals: {include: /^(owner)$/}}"))))
+                                           "End this session"))))))))
 
    ;; back from Stripe the address carries the checkout and the wallet;
    ;; the wallet otherwise comes from where the page keeps it
@@ -2095,6 +2106,28 @@ MCP address and token, the set-ups, the way back to the lab's agent."
         (reply! self (datastar-script-event
                       (format nil "plOwnerFill(JSON.parse(~a))"
                               (js-string-literal (with-output-to-string (s) (yason:encode fills s)))))))))
+
+   (end-session
+    (signals)
+    ;; End this session, a private session's: its request withdrawn at the
+    ;; front, which ends it on the hangar's next pass; the author's work
+    ;; stays on its disk.  This browser alone goes to the front's page.
+    ;; The visitor must hold the lab's unlock and, when a session is shown,
+    ;; its key
+    (cond ((not *deploy-front*) (the (tell-error! "This lab ends no session from here.")))
+          ((not (and (admitted? *datastar-request*)
+                     (or (null (the session)) (the (request-owner? signals)))))
+           (the (tell-error! "Only this lab's author may end it.")))
+          (t (multiple-value-bind (answer status) (ignore-errors (front-post "close" (h)))
+               (if (not (eql status 200))
+                   (the (tell-error! (or (and (hash-table-p answer) (gethash "error" answer))
+                                         "The private front did not answer; try again in a moment.")))
+                   (let ((front (and (hash-table-p answer) (gethash "front" answer))))
+                     (reply! self (datastar-script-event
+                                   (if (and (stringp front) (plusp (length front)))
+                                       (format nil "location.href=~a"
+                                               (js-string-literal (format nil "~a~:[?~;&~]ended=1" front (find #\? front))))
+                                       "document.body.innerHTML='<h1>This private lab has ended</h1><p>Your work is kept on its disk.  Open it again from the private lab page.</p>'")))))))))
 
    (app-open
     (signals)

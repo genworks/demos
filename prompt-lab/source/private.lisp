@@ -69,6 +69,12 @@ private session deploys.")
 HANGAR_SESSION_LAB, the name its sessions and their deployments report
 under -- and so the name this front keeps their books under.")
 
+(defparameter *private-front-url* nil
+  "String or nil.  The front page's own public address (https://lab.<domain>/),
+where a private session sends its author's browser when the session ends
+itself: a session cannot learn it from its own requests, which reach the
+front over the ship's network.")
+
 (defparameter *private-sweep-seconds* 60
   "Integer.  How often the front books what the gate settled for the
 private lab's deployments.")
@@ -166,6 +172,20 @@ yes.  Answers {id, token, unlock, next} or {error}."
                                             "unlock" (format nil "~a/api/unlock" (private-session-url id))
                                             "next" (format nil "~a?wallet=~a" *private-session-prefix* wallet))))))))))
 
+(defun private-mine-door (req ent)
+  "POST <prefix>/api/mine {wallet}: the author's private session open now,
+{id, state}, or {} when there is none.  Opens nothing."
+  (let* ((json (request-json req))
+         (wallet (and json (gethash "wallet" json))))
+    (cond ((null *private-spool*) (refuse req ent net.aserve:*response-not-found* "No private labs here."))
+          ((not (wallet-id? wallet)) (refuse req ent "Paste your author key: 24 letters and digits."))
+          (t (let* ((live (private-live-request wallet))
+                    (id (and (hash-table-p live) (gethash "id" live)))
+                    (answer (and id (private-answer id))))
+               (respond-json req ent (if id
+                                         (h "id" id "state" (or (and (hash-table-p answer) (gethash "state" answer)) "waiting"))
+                                         (h))))))))
+
 (defun private-opened-door (req ent)
   "GET <prefix>/api/opened?id=<id>&wallet=<wallet>: the hangar's word on the
 request -- {state waiting|up|failed|ended, host, reason}."
@@ -211,6 +231,18 @@ card through the gate."
          (*hosting-meter?* t)
          (*deploy-front* nil))
      ,@body))
+
+(defun private-vm-close-door (req ent)
+  "POST <prefix>/api/vm/close {id, token}: a private session ends itself (its
+sheet's End this session), as /close ends it for its author: the request
+withdrawn, the session ended on the hangar's next pass, the author's disk
+kept.  Answers {ok, front}: where the author's browser goes next."
+  (let* ((json (request-json req))
+         (request (private-session-request json)))
+    (cond ((null *private-spool*) (refuse req ent net.aserve:*response-not-found* "No private labs here."))
+          ((null request) (refuse req ent net.aserve:*response-forbidden* "No such session."))
+          (t (ignore-errors (delete-file (private-file "requests" (gethash "id" json))))
+             (respond-json req ent (h "ok" t "front" (or *private-front-url* "")))))))
 
 (defun private-session-request (json)
   "The spool request of the LIVE private session that JSON names by its id
@@ -646,6 +678,7 @@ input{width:100%;box-sizing:border-box;font:inherit;font-size:1rem;padding:.55re
 button{margin-top:1rem;width:100%;font:inherit;font-size:1rem;padding:.6rem;border:0;border-radius:8px;background:var(--accent);color:#fff;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}#say{min-height:1.4em;color:var(--ink)}#say.bad{color:var(--bad)}
 a{color:var(--accent)}
+button.quiet{background:transparent;color:var(--accent);border:1px solid var(--accent)}
 </style></head><body><main>
 <h1>A private lab</h1>
 <p>Your own prompt lab, in a machine of its own: the work you make here is yours alone, kept from one session to the next.  It opens for authors whose public work has earned it.</p>
@@ -653,6 +686,7 @@ a{color:var(--accent)}
 <input id=\"key\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"24 letters and digits\">
 <button id=\"go\" type=\"button\">Open my private lab</button>
 <p id=\"say\" role=\"status\"></p>
+<div id='mine' style='display:none'><p>Your private lab is open.</p><button id='goin' type='button'>Go in</button><button id='end' type='button' class='quiet'>End it</button></div>
 <form id=\"enter\" method=\"post\" style=\"display:none\"><input type=\"hidden\" name=\"password\"><input type=\"hidden\" name=\"next\"></form>
 <script>
 (function(){
@@ -685,6 +719,42 @@ a{color:var(--accent)}
       .then(function (open) { if (open.error) { tell(open.error, true); go.disabled = false; } else wait(open, wallet, 0); })
       .catch(function () { tell('The front did not answer; try again.', true); go.disabled = false; });
   };
+  // the author's session open now: go in, or end it (the work stays on its disk)
+  var mineBox = document.getElementById('mine'), goin = document.getElementById('goin'), end = document.getElementById('end');
+  function showMine(id) { mineBox.style.display = ''; go.style.display = 'none'; mineBox.setAttribute('data-id', id); }
+  function hideMine() { mineBox.style.display = 'none'; go.style.display = ''; go.disabled = false; }
+  function mine(wallet) {
+    if (!wallet) return;
+    fetch(api + '/mine', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({wallet: wallet})})
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (m) { if (m && m.id && (m.state === 'up' || m.state === 'waiting')) showMine(m.id); })
+      .catch(function () {});
+  }
+  function ended(id, wallet, tries) {
+    fetch(api + '/opened?id=' + encodeURIComponent(id) + '&wallet=' + encodeURIComponent(wallet))
+      .then(function (r) { return r.ok ? r.json() : {state: 'ended'}; })
+      .then(function (a) {
+        if (a.state === 'ended' || a.state === 'failed') { hideMine(); end.disabled = false; tell('Ended.  Your work is kept on its disk; Open my private lab starts a new one.'); }
+        else if (tries > 60) { end.disabled = false; tell('It is taking longer than it should to end.  Try again in a minute.', true); }
+        else setTimeout(function () { ended(id, wallet, tries + 1); }, 2000);
+      })
+      .catch(function () { setTimeout(function () { ended(id, wallet, tries + 1); }, 3000); });
+  }
+  goin.onclick = function () { go.onclick(); };
+  end.onclick = function () {
+    var wallet = key.value.trim().toLowerCase(), id = mineBox.getAttribute('data-id');
+    if (!confirm('End your private lab now?  Your work stays on its disk and is there again when you open a new one.')) return;
+    end.disabled = true; tell('Ending...');
+    fetch(api + '/close', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: id, wallet: wallet})})
+      .then(function (r) { return r.json(); })
+      .then(function (a) { if (a.error) { tell(a.error, true); end.disabled = false; } else ended(id, wallet, 0); })
+      .catch(function () { tell('The front did not answer; try again.', true); end.disabled = false; });
+  };
+  if (new URLSearchParams(location.search).get('ended')) {
+    tell('Your private lab has ended; your work is kept on its disk.  Open it again whenever you like.');
+    history.replaceState(null, '', location.pathname);
+  }
+  mine(key.value.trim().toLowerCase());
 })();
 </script></main></body></html>"
               (format nil "~a/api" *private-prefix*)))))
@@ -698,9 +768,11 @@ given, for that host alone).  Needs *private-spool* and the gate (*messages-url*
     (net.aserve:publish :path (format nil "~a/api/open" *private-prefix*) :server server :host host :function #'private-open-door)
     (net.aserve:publish :path (format nil "~a/api/opened" *private-prefix*) :server server :host host :function #'private-opened-door)
     (net.aserve:publish :path (format nil "~a/api/close" *private-prefix*) :server server :host host :function #'private-close-door)
+    (net.aserve:publish :path (format nil "~a/api/mine" *private-prefix*) :server server :host host :function #'private-mine-door)
     ;; the session doors: not host-scoped, since a session's VM reaches them
     ;; through the ship's proxy at whatever address it has for it
     (net.aserve:publish :path (format nil "~a/api/vm/deploy" *private-prefix*) :server server :function #'private-vm-deploy-door)
+    (net.aserve:publish :path (format nil "~a/api/vm/close" *private-prefix*) :server server :function #'private-vm-close-door)
     (net.aserve:publish :path (format nil "~a/api/vm/undeploy" *private-prefix*) :server server :function #'private-vm-undeploy-door)
     (net.aserve:publish :path (format nil "~a/api/vm/deployments" *private-prefix*) :server server :function #'private-vm-deployments-door)
     (net.aserve:publish :path (format nil "~a/api/vm/connect" *private-prefix*) :server server :function #'private-vm-connect-door)

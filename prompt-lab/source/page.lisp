@@ -1493,6 +1493,8 @@ is behind it -- gated -- and <prefix>/api/unlock is the way in."
   (publish-gated-gwl-app (format nil "~a/viewer" *url-prefix*) 'viewer :host host)
   ;; gwl's form door, for every page but the lab's own (guards.lisp)
   (publish-form-door!)
+  ;; and, while the lab is locked, its page instances behind the lock too
+  (publish-lock-filter!)
   ;; hosting a project on the apps host (hosting.lisp): the worker's doors
   ;; answer only with *hosting-secret*
   (publish-hosting! :host host)

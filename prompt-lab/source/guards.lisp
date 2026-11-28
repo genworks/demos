@@ -380,6 +380,48 @@ read here to find its page, and handed on read."
     (dolist (path *form-door-paths*)
       (net.aserve:publish :path path :server server :content-type "text/html" :function #'form-door))))
 
+;;
+;; A LOCKED LAB'S PAGE INSTANCES.  A page the lab makes lives at
+;; /sessions/<instance>/ and talks through gwl's doors -- /gdlAjax,
+;; /gdlAction, /gdlStream -- which name it by its instance id; the lab's
+;; toll doors name an app's instance the same way.  The lab publishes none
+;; of those addresses, so the lock's wrappers (gated, gated-page) are not on
+;; them.  While the lab is locked, a filter the web server runs ahead of
+;; every lookup sends a request for any of them that does not carry the
+;; unlock cookie to a door that refuses it.  An open lab is not touched.
+;;
+
+(defun lock-covered-path-p (path)
+  "True for PATH, a request's decoded path, that a locked lab serves only
+to an admitted visitor although it publishes nothing there."
+  (and (stringp path)
+       (or (and (> (length path) 10) (string= "/sessions/" path :end2 10))
+           (member path '("/gdlAjax" "/gdlAction" "/gdlStream") :test #'string=)
+           (member path (list (format nil "~a/toll-pay" *url-prefix*) (format nil "~a/toll-return" *url-prefix*))
+                   :test #'string=))))
+
+(defun lock-filter (req)
+  "The web server's filter: in a locked lab, a request for a page instance or
+one of its doors without the unlock cookie goes to lab-locked-door."
+  (when (locked?)
+    (let ((path (ignore-errors (net.aserve::request-decoded-uri-path req))))
+      (when (and (lock-covered-path-p path) (not (admitted? req)))
+        (setf (net.aserve::request-decoded-uri-path req) "/lab-locked"))))
+  nil)
+
+(defun lab-locked-door (req ent)
+  "What a locked lab answers in place of a page instance or one of its
+doors: the unlock form to a page asked for, 403 to anything else."
+  (if (eq (net.aserve:request-method req) :get)
+      (unlock-page req ent)
+      (refuse req ent net.aserve:*response-forbidden* "This lab is private; unlock it at ~a." *url-prefix*)))
+
+(defun publish-lock-filter! ()
+  "Put lock-filter on every server, and the door it sends requests to."
+  (gwl:with-all-servers (server)
+    (net.aserve:publish :path "/lab-locked" :server server :function #'lab-locked-door)
+    (pushnew 'lock-filter (net.aserve:wserver-filters server))))
+
 (defun unlock-escape (string)
   (with-output-to-string (out)
     (loop for char across string
