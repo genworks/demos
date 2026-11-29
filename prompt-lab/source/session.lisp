@@ -434,6 +434,41 @@ and directories reaped."
           (push (namestring directory) reaped))))
     (nreverse reaped)))
 
+(defun directory-bytes (directory)
+  "The bytes of every file under DIRECTORY."
+  (let ((total 0))
+    (uiop:collect-sub*directories
+     (uiop:ensure-directory-pathname directory) t t
+     #'(lambda (dir)
+         (dolist (file (uiop:directory-files dir))
+           (incf total (or (ignore-errors (with-open-file (in file :element-type '(unsigned-byte 8))
+                                            (file-length in)))
+                           0)))))
+    total))
+
+(defun reap-earlier-workspaces! ()
+  "Remove the workspace directories of the author's earlier sessions, at
+the start of a private session (the hangar's activation calls it): the
+author's disk carries from one session to the next, and a session's
+workspace is not kept past it -- the archive is.  For each directory no
+live session owns, what the archive lacks goes there first
+(archive-stale-directory!: the record, the model file as last written,
+uploaded files whose manifest the archive does not hold); then the
+directory goes, with its compiled model, its copy of the uploaded files,
+and its MCP token and terms note.  Kept: the archive (every session's
+record, transcript, model versions and authorship log, its uploaded files
+or their manifest) and the deployed root.  Values: how many directories
+were removed and the KiB they held."
+  (let ((count 0) (bytes 0))
+    (dolist (directory (stale-directories))
+      (let ((size (or (ignore-errors (directory-bytes directory)) 0)))
+        (archive-stale-directory! directory)
+        (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t))
+        (unless (probe-file directory)
+          (incf count)
+          (incf bytes size))))
+    (values count (ceiling bytes 1024))))
+
 (defun start-reaper! ()
   "Run the reaper every *reaper-interval* seconds in a thread of its own;
 a no-op when one is running."

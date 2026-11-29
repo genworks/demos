@@ -494,17 +494,41 @@ touched."
 ;;
 
 (defun archive-files! (session)
-  "Copy SESSION's files into its archive directory, those not there yet.
-Never signals."
+  "Copy SESSION's files into its archive directory, those not there yet --
+or, for files a deployment keeps at the private front (a command-line
+session's: files-kept-at-front?, deploy.lisp), write their manifest there
+instead, files-manifest.json: each file's name, size, kind and SHA-256.
+The author's disk is shared by every session of theirs, and a copy in the
+archive of each deploy's files filled it.  Never signals."
   (ignore-errors
    (let ((directory (archive-directory session)))
      (when directory
-       (let ((target-folder (the-object (make-object 'file-shelf :folder directory) files-folder)))
-         (dolist (file (session-files session))
-           (let ((target (merge-pathnames (the-object file file-name) target-folder)))
-             (unless (probe-file target)
-               (ensure-directories-exist target)
-               (uiop:copy-file (the-object file file-path) target)))))))))
+       (if (files-kept-at-front? session)
+           (archive-files-manifest! (session-files session) directory)
+           (let ((target-folder (the-object (make-object 'file-shelf :folder directory) files-folder)))
+             (dolist (file (session-files session))
+               (let ((target (merge-pathnames (the-object file file-name) target-folder)))
+                 (unless (probe-file target)
+                   (ensure-directories-exist target)
+                   (uiop:copy-file (the-object file file-path) target))))))))))
+
+(defun archive-files-manifest! (files directory)
+  "Write the manifest of FILES (uploaded-file objects) into the archive
+DIRECTORY as files-manifest.json, in place of the files themselves.  Nil
+when there are none."
+  (when files
+    (write-text-file
+     (with-output-to-string (out)
+       (yason:encode
+        (h "kept" "with the deployment, at the private front"
+           "files" (mapcar #'(lambda (file)
+                               (h "name" (the-object file file-name)
+                                  "bytes" (the-object file bytes)
+                                  "kind" (the-object file kind-label)
+                                  "sha256" (or (public-file-sha (the-object file file-path)) "")))
+                           files))
+        out))
+     (merge-pathnames "files-manifest.json" directory))))
 
 
 ;;

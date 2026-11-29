@@ -1380,6 +1380,26 @@ the deployment down."
   "Deployment name -> the id of the session the command line saves it in,
 for as long as this lab runs.")
 
+(defvar *cli-session-ids* nil
+  "The ids of the sessions the command line has opened here, for
+cli-session?, under a lock of its own: the archive asks while the
+sessions lock may be held.")
+
+(defvar *cli-session-ids-lock* (bt:make-lock "prompt-lab cli session ids"))
+
+(defun cli-session? (session)
+  "Whether SESSION is one the command line opened to save a deployment in."
+  (let ((id (session-id session)))
+    (bt:with-lock-held (*cli-session-ids-lock*)
+      (and (member id *cli-session-ids* :test #'equal) t))))
+
+(defun files-kept-at-front? (session)
+  "Whether SESSION's files are a deployment's, kept at the private front
+with it: a command-line session's in a lab that deploys through the front.
+Its archive keeps their manifest, not a second copy (archive-files!): the
+author's disk is shared by every session of theirs."
+  (and *deploy-front* (cli-session? session)))
+
 (defun defines-app? (source)
   "Whether SOURCE has a (define-object app ...) in it."
   (let ((text (string-downcase source))
@@ -1412,6 +1432,7 @@ the session, or nil, the reason and the response."
         (multiple-value-bind (session reason response) (open-session! address nil :closed? closed?)
           (when session
             (set-session-kind! session :app)
+            (bt:with-lock-held (*cli-session-ids-lock*) (pushnew (session-id session) *cli-session-ids* :test #'equal))
             (log-event session :note "Opened for the command line, to deploy ~a." name)
             (bt:with-lock-held (*sessions-lock*) (setf (gethash name *cli-sessions*) (session-id session))))
           (values session reason response)))))

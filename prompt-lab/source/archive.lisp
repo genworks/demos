@@ -258,8 +258,11 @@ Never signals; nil when there is no archive."
 
 (defun archive-stale-directory! (directory)
   "Keep what a session directory no live session owns still holds (a
-visitor's edit made in the terminal after the last save): its model
-file, in the archive directory its record names.  Never signals."
+visitor's edit made in the terminal after the last save), in the archive
+directory its record names: the record when the archive has none, the
+model file, and the uploaded files the archive lacks -- unless the
+archive holds their manifest instead (files a deployment keeps at the
+private front, archive-files!).  Never signals."
   (ignore-errors
    (let* ((record (merge-pathnames "session.json" directory))
           (json (and (probe-file record)
@@ -273,4 +276,11 @@ file, in the archive directory its record names.  Never signals."
            (unless (probe-file (merge-pathnames "session.json" target))
              (ensure-directories-exist target)
              (copy-file! record (merge-pathnames "session.json" target)))
-           (archive-model-file! (merge-pathnames "model.lisp" directory) target)))))))
+           (archive-model-file! (merge-pathnames "model.lisp" directory) target)
+           (unless (probe-file (merge-pathnames "files-manifest.json" target))
+             (let ((folder (the-object (make-object 'file-shelf :folder target) files-folder)))
+               (dolist (file (directory-files directory))
+                 (let ((to (merge-pathnames (the-object file file-name) folder)))
+                   (unless (probe-file to)
+                     (ensure-directories-exist to)
+                     (uiop:copy-file (the-object file file-path) to))))))))))))

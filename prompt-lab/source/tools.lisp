@@ -253,14 +253,43 @@ flag."
                                                                         new
                                                                         (subseq body (+ pos (length old)))))))))))))
 
+(defun disk-free-bytes (path)
+  "The bytes free to an ordinary user on the filesystem that holds PATH
+(statvfs: f_frsize times f_bavail, the layout of 64-bit Linux), or nil
+where that cannot be asked -- no CFFI in the image, another system.  CFFI
+is looked up when asked, so the lab needs nothing of it to load."
+  (ignore-errors
+   (when (and (find-package :cffi) (member :linux *features*))
+     (let ((ask (compile nil (read-from-string
+                              "(lambda (p)
+                                 (cffi:with-foreign-object (buf :uint8 256)
+                                   (when (and (= 8 (cffi:foreign-type-size :unsigned-long))
+                                              (zerop (cffi:foreign-funcall \"statvfs\" :string p :pointer buf :int)))
+                                     (* (cffi:mem-ref buf :unsigned-long 8) (cffi:mem-ref buf :unsigned-long 32)))))"))))
+       (funcall ask (namestring (uiop:pathname-directory-pathname path)))))))
+
+(defun fasl-write-failure? (condition fasl)
+  "Whether CONDITION is a file error on FASL, the compiled model file:
+what a full disk looks like from compile-file on Clozure CL, which says
+'No such file or directory' of the file it could not write."
+  (and (typep condition 'file-error)
+       (ignore-errors (equal (namestring (file-error-pathname condition)) (namestring fasl)))))
+
+(defun disk-full-text (fasl)
+  "Words for a compiled model file that could not be written or read."
+  (let ((free (disk-free-bytes fasl)))
+    (format nil "The compiled file ~a could not be written or read back: this session's disk may be full~@[ (~a free)~].  Free some room (old sessions' files, uploads no longer used) or ask for a larger disk."
+            (file-namestring fasl) (and free (size-label free)))))
+
 (defun load-model-file (session)
   "Compile and load the session's model file.  Values: content blocks and
 an error flag.  The file as it is now goes to the archive first, so a
 version that fails to compile is kept too."
-  (let ((file (session-model-file session))
-        (warnings nil)
-        ;; code in the file may name its own uploaded files as it loads (own-file)
-        (*loading-session* session))
+  (let* ((file (session-model-file session))
+         (fasl-path (make-pathname :type "fasl" :defaults file))
+         (warnings nil)
+         ;; code in the file may name its own uploaded files as it loads (own-file)
+         (*loading-session* session))
     (archive-model! session)
     ;; what the old file charged for is no longer what this one does (deploy.lisp)
     (forget-built-tolls! session)
@@ -287,8 +316,7 @@ version that fails to compile is kept too."
                                                     (push (princ-to-string w) warnings)
                                                     (muffle-warning w))))
                           (let ((*package* (session-package session)))
-                            (compile-file file :output-file (make-pathname :type "fasl"
-                                                                           :defaults file)))))))
+                            (compile-file file :output-file fasl-path))))))
             (unless fasl (error "The compiler produced no output file."))
             (with-model-exclusive
               (let ((*package* (session-package session)))
@@ -313,8 +341,11 @@ version that fails to compile is kept too."
       (serious-condition (condition)
         ;; the file stays as written; the image keeps the last class that loaded
         (note-model-load! session (condition-text condition))
-        (values (list (text-result "Error compiling or loading the model file: ~a~@[~%Warnings first:~%~{- ~a~%~}~]~@[~%~a~]"
-                                  condition (reverse warnings)
+        (values (list (text-result "Error compiling or loading the model file: ~a~@[~%~a~]~@[~%Warnings first:~%~{- ~a~%~}~]~@[~%~a~]"
+                                  condition
+                                  ;; a full disk, which the compiler reports as a missing file
+                                  (and (fasl-write-failure? condition fasl-path) (disk-full-text fasl-path))
+                                  (reverse warnings)
                                   ;; a house model loses count of its parentheses
                                   ;; (agent.lisp): say where, which the reader's
                                   ;; 'unexpected end of file' does not
