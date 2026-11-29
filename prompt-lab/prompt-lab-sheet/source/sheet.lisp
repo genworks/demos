@@ -2122,11 +2122,15 @@ MCP address and token, the set-ups, the way back to the lab's agent."
                (if (not (eql status 200))
                    (the (tell-error! (or (and (hash-table-p answer) (gethash "error" answer))
                                          "The private front did not answer; try again in a moment.")))
+                   ;; the front's page is told which session ended, and offers
+                   ;; Open again only once the hangar has ended it: a new one
+                   ;; asked while it is still up is refused
                    (let ((front (and (hash-table-p answer) (gethash "front" answer))))
                      (reply! self (datastar-script-event
                                    (if (and (stringp front) (plusp (length front)))
                                        (format nil "location.href=~a"
-                                               (js-string-literal (format nil "~a~:[?~;&~]ended=1" front (find #\? front))))
+                                               (js-string-literal (format nil "~a~:[?~;&~]ended=~a" front (find #\? front)
+                                                                          (getf *deploy-front* :id))))
                                        "document.body.innerHTML='<h1>This private lab has ended</h1><p>Your work is kept on its disk.  Open it again from the private lab page.</p>'")))))))))
 
    (app-open

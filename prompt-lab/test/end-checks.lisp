@@ -99,7 +99,7 @@ and its token."
                      (let ((answer (end "owner" key)))
                        (check "... with the key, ended at the front" (null (probe-file (private-file "requests" id))))
                        (check "... and the browser sent to the front's page"
-                              (and (search "front.example" answer) (search "ended=1" answer)))))))))
+                              (and (search "front.example" answer) (search (format nil "ended=~a" id) answer)))))))))
         (setf *private-front-url* front-url *deploy-front* deploy-front)))
     (list :passed (count-if #'(lambda (r) (eq (cdr r) t)) results)
           :failed (count-if-not #'(lambda (r) (eq (cdr r) t)) results)

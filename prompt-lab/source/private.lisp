@@ -750,9 +750,21 @@ button.quiet{background:transparent;color:var(--accent);border:1px solid var(--a
       .then(function (a) { if (a.error) { tell(a.error, true); end.disabled = false; } else ended(id, wallet, 0); })
       .catch(function () { tell('The front did not answer; try again.', true); end.disabled = false; });
   };
-  if (new URLSearchParams(location.search).get('ended')) {
-    tell('Your private lab has ended; your work is kept on its disk.  Open it again whenever you like.');
+  // sent here by a session's own End this session: Open again once the
+  // hangar has ended it (one asked for while it is still up is refused)
+  function closing(id, wallet, tries) {
+    function done() { go.disabled = false; tell('Your private lab has ended; your work is kept on its disk.  Open it again whenever you like.'); }
+    function again(ms) { if (tries < 60) setTimeout(function () { closing(id, wallet, tries + 1); }, ms); else done(); }
+    fetch(api + '/opened?id=' + encodeURIComponent(id) + '&wallet=' + encodeURIComponent(wallet))
+      .then(function (r) { return r.ok ? r.json() : {state: 'ended'}; })
+      .then(function (a) { if (a.state === 'up' || a.state === 'waiting') again(2000); else done(); })
+      .catch(function () { again(3000); });
+  }
+  var endedId = new URLSearchParams(location.search).get('ended');
+  if (endedId) {
     history.replaceState(null, '', location.pathname);
+    if (/^pl-[0-9a-z]+$/.test(endedId)) { go.disabled = true; tell('Ending your private lab...'); closing(endedId, key.value.trim().toLowerCase(), 0); }
+    else tell('Your private lab has ended; your work is kept on its disk.  Open it again whenever you like.');
   }
   mine(key.value.trim().toLowerCase());
 })();
