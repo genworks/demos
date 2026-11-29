@@ -386,10 +386,19 @@ read here to find its page, and handed on read."
 ;; /gdlAction, /gdlStream -- which name it by its instance id; the lab's
 ;; toll doors name an app's instance the same way.  The lab publishes none
 ;; of those addresses, so the lock's wrappers (gated, gated-page) are not on
-;; them.  While the lab is locked, a filter the web server runs ahead of
-;; every lookup sends a request for any of them that does not carry the
-;; unlock cookie to a door that refuses it.  An open lab is not touched.
+;; them.  In a lab that locks its instances (*lock-instances?*: a private
+;; session's, whose every page is its author's), while it is locked, a
+;; filter the web server runs ahead of every lookup sends a request for any
+;; of them that does not carry the unlock cookie to a door that refuses it.
+;; Anywhere else -- an open lab, a locked lab serving deployed apps, whose
+;; pages and tolls are for every visitor -- nothing is touched.
 ;;
+
+(defparameter *lock-instances?* nil
+  "Boolean.  Whether, while the lab is locked, its page instances and their
+doors are behind the lock too (lock-filter).  Nil by default: a deployed
+app's instances answer at the same addresses and are public.  A private
+session's activation sets it, where every instance is the author's.")
 
 (defun lock-covered-path-p (path)
   "True for PATH, a request's decoded path, that a locked lab serves only
@@ -401,9 +410,10 @@ to an admitted visitor although it publishes nothing there."
                    :test #'string=))))
 
 (defun lock-filter (req)
-  "The web server's filter: in a locked lab, a request for a page instance or
-one of its doors without the unlock cookie goes to lab-locked-door."
-  (when (locked?)
+  "The web server's filter: in a locked lab that locks its instances
+(*lock-instances?*), a request for a page instance or one of its doors
+without the unlock cookie goes to lab-locked-door."
+  (when (and *lock-instances?* (locked?))
     (let ((path (ignore-errors (net.aserve::request-decoded-uri-path req))))
       (when (and (lock-covered-path-p path) (not (admitted? req)))
         (setf (net.aserve::request-decoded-uri-path req) "/lab-locked"))))

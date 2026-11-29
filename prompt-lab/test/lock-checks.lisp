@@ -110,14 +110,15 @@
 (defun lock-door-checks (&key base)
   (let ((results nil)
         (password *password*)
-        (token *unlock-token*))
+        (token *unlock-token*)
+        (lock-instances *lock-instances?*))
     (macrolet ((check (name form)
                  `(push (cons ,name (handler-case (and ,form t)
                                       (error (e) (format nil "error: ~a" e))))
                         results)))
       (unwind-protect
            (let* ((cookie "lockdoorcheck0123456789abcdef012")
-                  (before (progn (setf *password* "lock-door-check" *unlock-token* cookie)
+                  (before (progn (setf *password* "lock-door-check" *unlock-token* cookie *lock-instances?* t)
                                  (%lock-test-sheets)))
                   (sheet (progn (%lock-test-ask :get (format nil "~a~a" base *url-prefix*) :cookie cookie)
                                 (first (set-difference (%lock-test-sheets) before))))
@@ -143,10 +144,27 @@
                     (notany #'lock-covered-path-p
                             (list (format nil "~a/api/cli/deploy" *url-prefix*) (format nil "~a/api/cli/file" *url-prefix*)
                                   (format nil "~a/api/vm-idle" *url-prefix*))))
+             ;; a locked lab that serves deployed apps (a deployment's VM):
+             ;; its instances are every visitor's
+             (setf *lock-instances?* nil)
+             (check "locked, instances not locked (a deployment's): the instance's page without a cookie"
+                    (let ((body (%lock-test-ask :get page)))
+                      (and (search "plIid" body) (not (search "type=\"password\"" body)))))
+             (check "... gdlAction without the cookie answered"
+                    (member (nth-value 1 (%lock-test-ask :post action :json (h))) '(200 204)))
+             (check "... gdlStream without the cookie: not the unlock form"
+                    (not (search "type=\"password\""
+                                 (handler-case
+                                     (glisp:with-deadline (3)
+                                       (%lock-test-ask :get (format nil "~a/gdlStream?iid=~a" base iid)))
+                                   (serious-condition () "")))))
+             (check "... toll-pay without the cookie: not refused by the lock"
+                    (not (search "This lab is private"
+                                 (%lock-test-ask :post (format nil "~a~a/toll-pay?iid=~a" base *url-prefix* iid)))))
              (setf *password* nil)
              (check "an open lab: the instance's page without a cookie, as before"
                     (search "plIid" (%lock-test-ask :get page))))
-        (setf *password* password *unlock-token* token)))
+        (setf *password* password *unlock-token* token *lock-instances?* lock-instances)))
     (list :passed (count-if #'(lambda (r) (eq (cdr r) t)) results)
           :failed (count-if-not #'(lambda (r) (eq (cdr r) t)) results)
           :failures (remove-if #'(lambda (r) (eq (cdr r) t)) (reverse results)))))
