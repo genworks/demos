@@ -20,9 +20,13 @@
 ;;         Ghostscript, as for the render tool
 ;;   step  the model's solids, on an engine with them (*engine* :solid)
 ;;   iges  the same
-;;   stl   the same solids as one triangle mesh, in STL's text form
+;;   stl   the model as one triangle mesh for 3D printing: binary STL in
+;;         millimeters from any engine whose Gendl has the mesh writer
+;;         (geom-base's stl-octets, every part with faces, checked as a
+;;         slicer would see it, the check's words in the note); else, on a
+;;         solids engine, the solids in STL's text form as before
 ;;
-;; STEP, IGES and STL carry solids only: a primitive of the free engine's
+;; STEP and IGES (and STL on an image without the mesh writer) carry solids only: a primitive of the free engine's
 ;; kind (box, cylinder, cone, sphere, torus, global-polygon-projection) is
 ;; written as the solid of the same shape, made for the purpose, and kept
 ;; only when its bounding box is the primitive's own; what is already a
@@ -40,7 +44,7 @@
     ("png" "image/png" "png" "PNG picture")
     ("step" "model/step" "stp" "STEP solids")
     ("iges" "model/iges" "igs" "IGES solids")
-    ("stl" "model/stl" "stl" "STL mesh"))
+    ("stl" "model/stl" "stl" "STL for 3D printing"))
   "Each: the format's name on the address, its content type, the file's
 extension, and the label the page shows.")
 
@@ -67,17 +71,43 @@ lab that offered STEP, IGES and STL answered every such download 422."
   (let ((symbol (find-symbol (image-case "BREP") :surf)))
     (and (eq *engine* :solid) symbol (find-class symbol nil) t)))
 
+(defun mesh-stl-function (name)
+  "Gendl's mesh STL function NAME (geom-base/lenses/source/stl-mesh.lisp), or
+nil on an image whose Gendl is older than it.  Looked up when asked, so the
+lab loads on either."
+  (let ((symbol (find-symbol (image-case name) :geom-base)))
+    (and symbol (fboundp symbol) symbol)))
+
+(defun mesh-stl-available? ()
+  "Whether this image writes STL from any mesh, on any engine."
+  (and (mesh-stl-function "STL-OCTETS") (mesh-stl-function "STL-REPORT-TEXT") t))
+
+(defparameter *stl-units-scale* 1
+  "Number. Millimeters a model unit is, for STL: a slicer reads STL in
+millimeters, and the lab's models are drawn in them.")
+
+(defun stl-download-octets (objects)
+  "OBJECTS as binary STL in millimeters, by Gendl's mesh writer.  Values:
+the octets, the check's report (a plist), and the report in words."
+  (multiple-value-bind (octets report)
+      (funcall (mesh-stl-function "STL-OCTETS") objects :units-scale *stl-units-scale*)
+    (values octets report (funcall (mesh-stl-function "STL-REPORT-TEXT") report))))
+
 (defun download-formats ()
-  "List of the formats this lab offers: the drawings everywhere, STEP,
-IGES and STL where there are solids, PNG where the rasteriser is aboard."
+  "List of the formats this lab offers: the drawings everywhere, STEP and
+IGES where there are solids and a STEP translator (Genworks GDL), STL
+where there are solids or Gendl's mesh writer, PNG where the rasteriser is
+aboard."
   (remove-if #'(lambda (entry)
                  (let ((name (first entry)))
-                   (or (and (member name '("step" "iges" "stl") :test #'string=)
+                   (or (and (member name '("step" "iges") :test #'string=)
                             (not (solids-available?)))
                        ;; STEP and IGES go through a translator only Genworks
                        ;; GDL carries; open Gendl's solids write STL alone
                        (and (member name '("step" "iges") :test #'string=)
                             (not (member :genworks-gdl *features*)))
+                       (and (string= name "stl")
+                            (not (or (solids-available?) (mesh-stl-available?))))
                        (and (string= name "png") (not (raster-available?))))))
              *download-formats*))
 
@@ -253,6 +283,9 @@ there is nothing to write."
                     (values t note))
                (when (and (string= kind "png") (probe-file svg))
                  (ignore-errors (delete-file svg))))))
+          ;; STL from the mesh, on any engine with the writer
+          ((and (string= kind "stl") (mesh-stl-available?))
+           (write-stl-download (list model) file))
           (t
            (multiple-value-bind (solids left-out) (model-solids model)
              (if (null solids)
@@ -270,6 +303,18 @@ there is nothing to write."
                    (if (and (string= kind "stl") (not (stl-facets? file)))
                        (values nil "None of the model's solids could be meshed, so there is nothing to write as STL.")
                        (values t (left-out-note solids left-out))))))))))
+
+(defun write-stl-download (objects file)
+  "OBJECTS as binary STL in FILE.  Values: true and the check's words; nil
+and a reason when nothing of them has faces."
+  (multiple-value-bind (octets report words) (stl-download-octets objects)
+    (if (zerop (getf report :triangles))
+        (values nil "None of the model's parts has faces (only lines and points), so there is nothing to write as STL.")
+        (progn
+          (with-open-file (out file :direction :output :element-type '(unsigned-byte 8)
+                                    :if-exists :supersede :if-does-not-exist :create)
+            (write-sequence octets out))
+          (values t words)))))
 
 (defun stl-facets? (file)
   "Whether the text STL in FILE holds at least one triangle."
