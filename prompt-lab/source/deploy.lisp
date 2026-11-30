@@ -1673,59 +1673,108 @@ it -- and the same for its test payments, apart."
                                   "quarters_with_tests" (quarters all)
                                   "paid_out" "Held through each quarter, and paid out after it once the share owed has reached the house's minimum; a smaller sum carries to the next."))))))))
 
+(defun app-download-entry (app name)
+  "The entry of web app APP's downloads whose key is NAME, a string from a
+request; nil when the app declares none of that name."
+  (and (stringp name)
+       (find-if #'(lambda (entry)
+                    (let ((key (and (listp entry) (getf entry :key))))
+                      (and key (string-equal (string key) name))))
+                (let ((downloads (ignore-errors (the-object app downloads))))
+                  (and (listp downloads) downloads)))))
+
 (defun app-file-door (req ent)
-  "GET <prefix>/app-file?iid=<instance>&format=<name>: a web app's model as
-a file, as it stands in that visitor's instance of the app -- the first
-of its objects, inputs and all (web-app's file-link, kinds.lisp).  A
-format the app put a toll on (file-tolls) answers 402 until this visitor
-has paid it, and spends a use of the payment."
+  "GET <prefix>/app-file?iid=<instance>&format=<name>[&download=<key>]: a
+web app's model as a file, as it stands in that visitor's instance of the
+app -- the first of its objects, inputs and all (web-app's file-link,
+kinds.lisp) -- or, with DOWNLOAD, the objects of the app's downloads entry
+of that key, which must be declared and offer the format.  A toll the entry
+names, or else the one file-tolls puts on the format, answers 402 until
+this visitor has paid it, and spends a use of the payment.  An entry marked
+:cache? of a deployment is kept (*download-cache*, export.lisp) and served
+again until the deployment is deployed anew."
   (let* ((iid (query-value req "iid"))
          (app (and (stringp iid)
                    (first (gethash (make-keyword-sensitive iid) gwl::*instance-hash-table*))))
+         (app (and app (typep app 'web-app) app))
          (kind (string-downcase (or (query-value req "format") "")))
          (entry (assoc kind (download-formats) :test #'string=))
-         (key (and app entry (typep app 'web-app)
-                   (loop for (format toll) on (the-object app file-tolls) by #'cddr
-                         when (string-equal format kind) return toll)))
-         (model (and app (typep app 'web-app) (first (the-object app objects)))))
-    (cond ((or (null app) (not (typep app 'web-app)))
+         (download-name (query-value req "download"))
+         (download (and app download-name (app-download-entry app download-name)))
+         (formats (and download
+                       (mapcar #'(lambda (format) (string-downcase (string format)))
+                               (or (getf download :formats) '(:stl)))))
+         (key (and app entry
+                   (or (and download (getf download :toll))
+                       (loop for (format toll) on (the-object app file-tolls) by #'cddr
+                             when (string-equal format kind) return toll))))
+         (objects (cond (download (let ((object (getf download :object)))
+                                    (remove nil (if (listp object) object (list object)))))
+                        (app (let ((first (first (the-object app objects)))) (and first (list first))))))
+         (deployment (and app (the-object app deployment-name)))
+         (cache-key (and download (getf download :cache?) deployment
+                         (list "app-download" deployment (ignore-errors (deployment-stamp deployment))
+                               (string-downcase (string (getf download :key))) kind))))
+    (cond ((null app)
            (refuse req ent net.aserve:*response-not-found* "This page has expired; open the app again."))
           ((null entry) (refuse req ent "No such download here: ~a." kind))
-          ((null model) (refuse req ent "This app shows no model to download."))
+          ((and download-name (null download))
+           (refuse req ent net.aserve:*response-not-found* "This app offers no download of that name."))
+          ((and download (not (member kind formats :test #'string=)))
+           (refuse req ent "That download is not offered as ~:@(~a~)." kind))
+          ((null objects) (refuse req ent "This app shows no model to download."))
           ((and key (not (the-object app (toll-paid? key))))
            (refuse req ent (net.aserve::make-resp 402 "Payment Required")
                    "This file is paid for on the app's page first."))
-          ;; writing the file runs the model: the author's compute (the hosting meter, below)
-          ((and (the-object app deployment-name)
-                (not (meter-deployment! (the-object app deployment-name) :run
-                                        (deployment-volume (the-object app deployment-name)))))
-           (refuse req ent net.aserve:*response-service-unavailable* "This app is paused: its hosting is spent."))
           (t
-           (let ((file (download-file-name (uiop:temporary-directory) (third entry))))
-             (unwind-protect
-                  (multiple-value-bind (ok? note)
-                      (handler-case
-                          (with-time-limit (*render-seconds* "download")
-                            (let ((*package* (symbol-package (the-object app type))))
-                              (write-download kind model file)))
-                        (error (condition) (values nil (format nil "The model did not write: ~a" condition))))
-                    (cond ((not ok?)
-                           (refuse req ent (net.aserve::make-resp 422 "Unprocessable Entity") "~a" note))
-                          (t
-                           (when key (the-object app (use-toll! key)))
-                           (net.aserve:with-http-response (req ent :content-type (second entry) :format :binary)
-                             (setf (net.aserve:reply-header-slot-value req :content-disposition)
-                                   (format nil "attachment; filename=\"~a.~a\""
-                                           (or (the-object app deployment-name) "prompt-lab-app") (third entry)))
-                             (setf (net.aserve:reply-header-slot-value req :cache-control) "no-store")
-                             (net.aserve:with-http-body (req ent)
-                               (with-open-file (in file :element-type '(unsigned-byte 8))
-                                 (let ((buffer (make-array 4096 :element-type '(unsigned-byte 8)))
-                                       (out (net.aserve:request-reply-stream req)))
-                                   (loop for count = (read-sequence buffer in)
-                                         while (plusp count)
-                                         do (write-sequence buffer out :end count)))))))))
-               (when (probe-file file) (ignore-errors (delete-file file)))))))))
+           (let ((hit (cached-download cache-key)))
+             ;; writing the file runs the model: the author's compute (the
+             ;; hosting meter, below); a kept file costs nothing but is not
+             ;; served by a paused deployment either
+             (when deployment
+               (unless (if hit
+                           (not (deployment-stopped? deployment))
+                           (meter-deployment! deployment :run (deployment-volume deployment)))
+                 (return-from app-file-door
+                   (refuse req ent net.aserve:*response-service-unavailable* "This app is paused: its hosting is spent."))))
+             (let ((file (or (first hit) (download-file-name (uiop:temporary-directory) (third entry))))
+                   (fresh? (not hit)))
+               (unwind-protect
+                    (multiple-value-bind (ok? note)
+                        (if hit
+                            (values t (second hit))
+                            (handler-case
+                                (with-time-limit (*render-seconds* "download")
+                                  (let ((*package* (symbol-package (the-object app type))))
+                                    (if (and (string= kind "stl") (mesh-stl-available?))
+                                        (write-stl-download objects file)
+                                        (write-download kind (first objects) file))))
+                              (serious-condition (condition) (values nil (format nil "The model did not write: ~a" condition)))))
+                      (cond ((not ok?)
+                             (refuse req ent (net.aserve::make-resp 422 "Unprocessable Entity") "~a" note))
+                            (t
+                             (when (and fresh? cache-key)
+                               (setf file (keep-download! cache-key file note)
+                                     fresh? nil))
+                             (when key (the-object app (use-toll! key)))
+                             (net.aserve:with-http-response (req ent :content-type (second entry) :format :binary)
+                               (setf (net.aserve:reply-header-slot-value req :content-disposition)
+                                     (format nil "attachment; filename=\"~a~@[-~a~].~a\""
+                                             (or deployment "prompt-lab-app")
+                                             (and download (string-downcase (string (getf download :key))))
+                                             (third entry)))
+                               (setf (net.aserve:reply-header-slot-value req :cache-control) "no-store")
+                               (when note
+                                 (setf (net.aserve:reply-header-slot-value req :x-prompt-lab-note)
+                                       (remove-if-not #'(lambda (c) (< 31 (char-code c) 127)) note)))
+                               (net.aserve:with-http-body (req ent)
+                                 (with-open-file (in file :element-type '(unsigned-byte 8))
+                                   (let ((buffer (make-array 4096 :element-type '(unsigned-byte 8)))
+                                         (out (net.aserve:request-reply-stream req)))
+                                     (loop for count = (read-sequence buffer in)
+                                           while (plusp count)
+                                           do (write-sequence buffer out :end count)))))))))
+                 (when (and fresh? (probe-file file)) (ignore-errors (delete-file file))))))))))
 
 (defun respond-deployment (req ent text &key (response net.aserve:*response-ok*) (type "text/plain; charset=utf-8")
                                     attachment)
