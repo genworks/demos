@@ -2579,8 +2579,11 @@ loaded) its page too."
                        (setf (symbol-value sibling) kept)))))
           ;; the model as files (export.lisp): every format the config
           ;; door offers answers a file that starts as its kind does --
-          ;; STEP, IGES and STL on the solids engine, where the box and
-          ;; the cylinder are written as the solids of their shapes
+          ;; STEP and IGES on Genworks GDL, where the box and the cylinder
+          ;; are written as the solids of their shapes; STL wherever it is
+          ;; offered, as text (the solids' own) or as binary from Gendl's
+          ;; mesh writer, whose 80-byte header says anything: a binary STL
+          ;; is told by its size, 84 bytes and 50 a triangle
           (smoke "prompt-lab download door answers every format it offers"
                  (lambda ()
                    (let ((magic '(("pdf" . "%PDF") ("svg" . "<") ("png" . "PNG")
@@ -2596,7 +2599,11 @@ loaded) its page too."
                            (unless (eql status 200) (error "~a answered ~a" kind status))
                            (let ((head (map 'string #'code-char (subseq body 0 (min 80 (length body)))))
                                  (expected (cdr (assoc kind magic :test #'string=))))
-                             (unless (and expected (search expected head))
+                             (unless (or (and expected (search expected head))
+                                         (and (string= kind "stl") (>= (length body) 84)
+                                              (let ((count (+ (aref body 80) (ash (aref body 81) 8)
+                                                              (ash (aref body 82) 16) (ash (aref body 83) 24))))
+                                                (and (plusp count) (= (length body) (+ 84 (* 50 count)))))))
                                (error "~a does not start as one: ~s" kind (subseq head 0 (min 20 (length head))))))))))))
           (smoke "prompt-lab download door refuses a format it does not offer"
                  (lambda ()
