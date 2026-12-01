@@ -380,6 +380,18 @@ loaded) its page too."
                    t)))
         (smoke "prompt-lab config door"
                (lambda () (gethash "engine" (json-of :get (door "config")))))
+        ;; the address the caps count by (guards.lisp): an IPv4-mapped peer,
+        ;; as Allegro's socket reads 127.0.0.1, is the IPv4 address it carries
+        (smoke "prompt-lab counts an IPv4-mapped address as its IPv4 address"
+               (lambda ()
+                 (flet ((key (address) (uiop:symbol-call :prompt-lab :address-key address)))
+                   (dolist (case '(("::ffff:127.0.0.1" . "127.0.0.1")
+                                   ("::FFFF:10.0.0.7" . "10.0.0.7")
+                                   ("203.0.113.9" . "203.0.113.9")
+                                   ("2001:db8:1:2:3:4:5:6" . "2001:db8:1:2::"))
+                                 t)
+                     (unless (equal (key (car case)) (cdr case))
+                       (error "~a counted as ~a, not ~a" (car case) (key (car case)) (cdr case)))))))
         (when (smoke "prompt-lab session door opens a session"
                      (lambda ()
                        (let ((answer (json-of :post (door "session") :json (table))))

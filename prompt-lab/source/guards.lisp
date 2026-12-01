@@ -38,13 +38,19 @@ appends itself AFTER the client), else the socket's own peer."
         "unknown")))
 
 (defun address-key (address)
-  "The address as counted: an IPv4 address whole; an IPv6 address by its
-first four groups (a /64, one household), so a visitor cannot rotate
-through the addresses of one allocation."
-  (if (find #\: address)
-      (let ((groups (uiop:split-string address :separator ":")))
-        (format nil "~{~a~^:~}::" (subseq groups 0 (min 4 (length groups)))))
-      address))
+  "The address as counted: an IPv4 address whole, also when it comes as
+an IPv4-mapped IPv6 address (::ffff:a.b.c.d, in either case, as a socket
+peer reads on some Lisps); an IPv6 address by its first four groups (a
+/64, one household), so a visitor cannot rotate through the addresses of
+one allocation."
+  (cond ((and (> (length address) 7)
+              (string-equal "::ffff:" address :end2 7)
+              (find #\. address))
+         (subseq address 7))
+        ((find #\: address)
+         (let ((groups (uiop:split-string address :separator ":")))
+           (format nil "~{~a~^:~}::" (subseq groups 0 (min 4 (length groups))))))
+        (t address)))
 
 
 ;;
