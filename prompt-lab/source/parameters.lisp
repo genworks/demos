@@ -349,20 +349,23 @@ hold the session's thread forever.")
 ;; is told (agent.lisp), the page shows it, the archive records it and
 ;; the gate's meter prices by it -- a solids room's symbols cost a
 ;; multiple, the factor a knob on the gate (:meter-engine-factors in the
-;; cyclops config, beside the rates).  A room's services-init sets it;
-;; the default reads the image's :smlib feature, which only a Genworks
-;; GDL image with the SMLib kernel carries (gendl's yayao tests the same).
-;; Not the package: gendl's surf/source/formats.lisp defines an empty
-;; smlib package as a placeholder, and on 2026-10-28 the plain lab on
-;; hack.genworks.com reported itself as the solids room.
+;; cyclops config, beside the rates).  A room's services-init SETS it;
+;; nothing here infers it from the image.  It once did: from the SMLIB
+;; package (gendl's surf defines an empty one as a placeholder, and on
+;; 2026-10-28 the plain lab on hack.genworks.com reported itself as the
+;; solids room), then from the :smlib feature -- which the Gendl images
+;; carry too since 2026-11-30, when their own SMLib kernel came aboard,
+;; so a lab that did not set it took itself for the solids room and
+;; looked for its deployments in the wrong place.
 ;;
 
-(defparameter *engine* (if (member :smlib *features*) :solid :gendl)
+(defparameter *engine* :gendl
   "Keyword. The engine behind this lab's sessions: :gendl (open-source
 Gendl -- wireframe and surface primitives, no booleans) or :solid
 (Genworks GDL with the SMLib kernel -- breps, booleans, volumes).  Sent
 as \"engine\" with every meter report, so the gate can price a solids
-room at its factor.")
+room at its factor.  :gendl unless the room's init says :solid; never
+inferred from *features* (see the comment above).")
 
 (defparameter *engine-labels*
   '(:gendl "open-source Gendl"
