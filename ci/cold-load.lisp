@@ -53,14 +53,14 @@
     (uiop:ensure-directory-pathname dir)))
 
 ;;; Systems this job does not load, each with its reason.  The first
-;;; two need surf and SMLib: skipped on the free image, loaded on
-;;; Genworks GDL, which carries them.  The test is the :smlib feature,
-;;; which only Genworks GDL has.  Not the SMLIB package: Gendl's own
-;;; surf defines an empty one as a placeholder, so since 2026-10-26 the
-;;; free image has that package too (and a SURF package, and a kernel
-;;; of its own that draws neither demo), and a test on it skipped
-;;; nothing: both pages and both STEP exports failed there at every
-;;; push.  The rest are the older
+;;; two serve a paid door that writes STEP: skipped on the free image,
+;;; loaded on Genworks GDL, the only engine with a STEP translator.  The
+;;; test is the :genworks-gdl feature.  Not :smlib: the Gendl images
+;;; carry their own SMLib kernel since 2026-11-30, and with it that
+;;; feature, but no STEP translator (both demos load there; their STEP
+;;; exports fail).  Not the SMLIB package either: Gendl's surf defined
+;;; an empty one as a placeholder before that, and a test on it skipped
+;;; nothing.  The rest are the older
 ;;; applications the repo still carries; each either cannot load on
 ;;; today's engine or warns as it loads, and a warning fails this job.
 ;;; Delete a line the day its reason is gone.
@@ -71,9 +71,9 @@
 ;;; by an upper-case string.
 (defparameter *not-loaded*
   (append
-   (unless (member :smlib *features*)
-     '((:naca-nurbs . "needs SMLib, which this image does not carry: its own kernel builds no composed curve (the Genworks GDL job loads it)")
-       (:gear . "needs SMLib, which this image does not carry: its own kernel builds no composed curve (the Genworks GDL job loads it)")))
+   (unless (member :genworks-gdl *features*)
+     '((:naca-nurbs . "its paid door writes STEP, and only Genworks GDL carries a STEP translator (the Genworks GDL job loads it)")
+       (:gear . "its paid door writes STEP, and only Genworks GDL carries a STEP translator (the Genworks GDL job loads it)")))
    '((:bench . "planking.gdl reads an undeclared *model-a*, and lumber.gdl defines its own package :lumber over the lumber system's")
      (:pui . "initialize.lisp warns as it loads that its images directory is missing")
      (:deck . "depends on pui and bench")

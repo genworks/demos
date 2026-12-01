@@ -74,6 +74,10 @@ IGES and STL where there are solids, PNG where the rasteriser is aboard."
                  (let ((name (first entry)))
                    (or (and (member name '("step" "iges" "stl") :test #'string=)
                             (not (solids-available?)))
+                       ;; STEP and IGES go through a translator only Genworks
+                       ;; GDL carries; open Gendl's solids write STL alone
+                       (and (member name '("step" "iges") :test #'string=)
+                            (not (member :genworks-gdl *features*)))
                        (and (string= name "png") (not (raster-available?))))))
              *download-formats*))
 
