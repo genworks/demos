@@ -381,7 +381,10 @@ private session, into the private deployed root.  Answers {deployment} or
           (t
            (with-private-house
              (bt:with-lock-held (*deploy-lock*)
-               (let* ((name (let ((name (gethash "name" json))) (and (stringp name) (string-downcase (string-trim " " name)))))
+               (let* (;; the platform fee, read once from the gate's rates and
+                      ;; pinned for this deployment (parameters.lisp)
+                      (*pinned-fee-percents* (house-fee-percents))
+                      (name (let ((name (gethash "name" json))) (and (stringp name) (string-downcase (string-trim " " name)))))
                       (existing (and (deployment-name? name) (deployment-record name)))
                       (session-id (gethash "session" json))
                       (mine (find session-id (private-author-deployments wallet)
@@ -400,6 +403,10 @@ private session, into the private deployed root.  Answers {deployment} or
                    (cond
                      ((not (equal (gethash "kind" json) "app"))
                       (refuse req ent "From a private lab, web apps deploy for now."))
+                     ;; never priced from a default: without the gate's rates, no deploy
+                     ((null *pinned-fee-percents*)
+                      (refuse req ent net.aserve:*response-service-unavailable*
+                              "The platform fee could not be read just now, so nothing was deployed; try again in a moment."))
                      ((not (deployment-name? name))
                       (refuse req ent "Give it a name for its address: 3 to 40 lower-case letters, digits and hyphens, a letter first."))
                      ((or (member name *reserved-deployment-names* :test #'string=)

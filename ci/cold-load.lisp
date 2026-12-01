@@ -287,6 +287,18 @@ loaded) its page too."
     (setf (symbol-value (lab '#:*messages-url*)) "http://127.0.0.1:9/llm/messages"
           (symbol-value (lab '#:*meter?*)) nil
           (symbol-value (lab '#:*render-tool?*)) nil)
+    ;; the gate's runtime fees, as its rates door answers them, stood in by
+    ;; MADE-UP figures (no gate here; the house's are its gate's config)
+    (setf (symbol-value (lab '#:*runtime-rates-override*))
+          (let ((rates (make-hash-table :test #'equal))
+                (base (make-hash-table :test #'equal))
+                (engine (make-hash-table :test #'equal)))
+            (setf (gethash "open" base) 5 (gethash "closed" base) 15
+                  (gethash "ccl" engine) 0 (gethash "sbcl" engine) 0 (gethash "allegro" engine) 15
+                  (gethash "base" rates) base (gethash "engine" rates) engine
+                  (gethash "closed_minimum_cents" rates) 700
+                  (gethash "translator_toll_least_cents" rates) 60)
+            rates))
     (let ((prefix (symbol-value (lab '#:*url-prefix*)))
           (session nil) (owner nil))
       (flet ((door (name) (format nil "~a/api/~a" prefix name))
@@ -2771,6 +2783,20 @@ loaded) its page too."
                                                             :headers headers))
                                           t)
                                 (error "a model with a toll on a download does not read as monetizable"))
+                              ;; no rates from the gate, no deploy: never priced from a default
+                              (let ((kept (symbol-value (lab '#:*runtime-rates-override*))))
+                                (setf (symbol-value (lab '#:*runtime-rates-override*)) nil
+                                      (symbol-value (lab '#:*runtime-rates*)) nil)
+                                (unwind-protect
+                                     (let ((status (nth-value 1 (http :post (door "deploy") :headers headers
+                                                                      :json (table "session" tolled "name" name
+                                                                                   "payee" "owner@example.com"
+                                                                                   "title" "A plate")))))
+                                       (when (eql status 200)
+                                         (error "a deploy with no rates from the gate was not refused"))
+                                       (when (uiop:symbol-call :prompt-lab :deployment-record name)
+                                         (error "a deploy with no rates from the gate left a record")))
+                                  (setf (symbol-value (lab '#:*runtime-rates-override*)) kept)))
                               (let ((deployment (deploy "title" "A plate")))
                                 (unless (equal (gethash "url" deployment) address)
                                   (error "the deploy door did not answer the deployment's address"))
@@ -2887,7 +2913,8 @@ loaded) its page too."
                           (name "ci-smoke-minimum")
                           (asked nil)
                           (real-ask (fdefinition (lab '#:hosting-ask)))
-                          (saved-minimum (symbol-value (lab '#:*closed-minimum-cents*)))
+                          (rates (symbol-value (lab '#:*runtime-rates-override*)))
+                          (saved-minimum (gethash "closed_minimum_cents" rates))
                           (saved-token (symbol-value (lab '#:*house-token-file*)))
                           (token-file (merge-pathnames "ci-house-token-3" (uiop:temporary-directory))))
                      (flet ((call (fn &rest args) (apply #'uiop:symbol-call :prompt-lab fn args)))
@@ -2912,8 +2939,8 @@ loaded) its page too."
                                 ;; made long before last month, so last month is reckoned
                                 (setf (gethash "deployed" record) (- now (* 70 86400)))
                                 (uiop:symbol-call :monocle :save-record! house record)
-                                (setf (symbol-value (lab '#:*closed-minimum-cents*)) 1000)
-                                (unless (eql (call :deployment-minimum record) 1000)
+                                (setf (gethash "closed_minimum_cents" rates) 700)
+                                (unless (eql (call :deployment-minimum record) 700)
                                   (error "a closed deployment does not owe the default minimum"))
                                 (when (call :deployment-minimum (let ((open (make-hash-table :test #'equal)))
                                                                   (setf (gethash "closed" open) nil) open))
@@ -2924,7 +2951,7 @@ loaded) its page too."
                                   (let* ((prev-month (if (= month 1) 12 (1- month)))
                                          (prev-year (if (= month 1) (1- year) year))
                                          (mid (encode-universal-time 0 0 12 15 prev-month prev-year 0)))
-                                    ;; $4 of revenue, its fee at the closed rate, against $10 of fees
+                                    ;; $4 of revenue, its fee at the closed rate, against $7 of fees
                                     (uiop:symbol-call :monocle :book-revenue! house name 400 :toll "ci" :reference "ci-minimum")
                                     (unless (= (call :deployment-fees-cents name (- now 60) (+ now 60))
                                                (* 400 (call :house-fee-percent t) 1/100))
@@ -2955,8 +2982,8 @@ loaded) its page too."
                                           (values answer 200))))
                                 (let* ((reported (call :reckon-closed-minimums! :force? t))
                                        (mine (assoc name reported :test #'equal)))
-                                  ;; what the fees fell short of $10 by
-                                  (unless (and mine (eql (cdr mine) (ceiling (- 1000 (* 400 (call :house-fee-percent t) 1/100)))))
+                                  ;; what the fees fell short of $7 by
+                                  (unless (and mine (eql (cdr mine) (ceiling (- 700 (* 400 (call :house-fee-percent t) 1/100)))))
                                     (error "the shortfall was not reckoned from the fees: ~s" reported))
                                   (unless (find-if (lambda (a) (and (equal (first a) "host-minimum") (equal (second a) name))) asked)
                                     (error "the gate was not told")))
@@ -2985,7 +3012,7 @@ loaded) its page too."
                                   (error "a deployment the house waived was reckoned"))
                                 ;; paused 91 days for dues: taken down.  (The house's $0 above
                                 ;; leaves it owing nothing new; the gate's word on old dues stands.)
-                                (setf (symbol-value (lab '#:*closed-minimum-cents*)) 1000)
+                                (setf (gethash "closed_minimum_cents" rates) 700)
                                 (call :set-deployment-minimum! name nil)
                                 (unless (member name (call :sweep-unpaid-dues! :force? t) :test #'equal)
                                   (error "a deployment paused 91 days for its dues was not taken down"))
@@ -2993,7 +3020,7 @@ loaded) its page too."
                                   (error "the deployment taken down is still on the books' list"))
                                 t)
                            (setf (fdefinition (lab '#:hosting-ask)) real-ask
-                                 (symbol-value (lab '#:*closed-minimum-cents*)) saved-minimum
+                                 (gethash "closed_minimum_cents" rates) saved-minimum
                                  (symbol-value (lab '#:*house-token-file*)) saved-token)
                            (ignore-errors (delete-file token-file))
                            (if books-before
@@ -3035,8 +3062,8 @@ loaded) its page too."
                                    (page (gdl:make-object (uiop:symbol-call :prompt-lab :app-symbol deployed)
                                                           :deployment-name name))
                                    (before (length (uiop:symbol-call :prompt-lab :revenue-lines)))
-                                   ;; the open fee rate on this engine: a tenth on the free
-                                   ;; one, three twentieths on solids
+                                   ;; the open fee rate on this engine, from the stand-in
+                                   ;; rates above (whole rivets on 940: a multiple of 5)
                                    (percent (uiop:symbol-call :prompt-lab :house-fee-percent nil)))
                               (when (gdl:the-object page (toll-paid? :pass)) (error "the toll was paid before it was paid"))
                               (gdl:the-object page (pay-toll! :pass))

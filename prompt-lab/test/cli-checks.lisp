@@ -169,6 +169,14 @@ here (*deploy-front* nil); with BASE its doors are asked over HTTP."
                         results)))
       (let* ((*deploy-front* nil)
              (*deployments?* t)
+             ;; the gate's runtime fees, made-up figures where no gate answers
+             (*runtime-rates-override*
+               (or *runtime-rates-override*
+                   (let ((rates (make-hash-table :test #'equal))
+                         (base (make-hash-table :test #'equal)))
+                     (setf (gethash "open" base) 5 (gethash "closed" base) 15
+                           (gethash "base" rates) base)
+                     rates)))
              (session (make-session :address "127.0.0.1"))
              (name "rig-files")
              (folder (merge-pathnames "files/" (deployment-directory name)))

@@ -115,7 +115,8 @@ SESSION-ID, closed or open."
                (id (format nil "pl-~a" (subseq (new-owner-key) 0 10)))
                (vm-token (new-owner-key))
                (kept-gate (fdefinition 'gate-post))
-               (kept-account (fdefinition 'author-account)))
+               (kept-account (fdefinition 'author-account))
+               (kept-rates *runtime-rates-override*))
           (ensure-directories-exist (format nil "~arequests/" spool))
           (ensure-directories-exist (format nil "~aready/" spool))
           (ensure-directories-exist root)
@@ -134,6 +135,13 @@ SESSION-ID, closed or open."
                                (apply kept-gate door object more))))
                  (setf (fdefinition 'author-account)
                        #'(lambda (payee &rest more) (declare (ignore payee more)) (values "acct_gap" nil t nil)))
+                 ;; and the gate's runtime fees, made-up figures
+                 (setq *runtime-rates-override*
+                       (let ((rates (make-hash-table :test #'equal))
+                             (base (make-hash-table :test #'equal)))
+                         (setf (gethash "open" base) 5 (gethash "closed" base) 15
+                               (gethash "base" rates) base)
+                         rates))
                  (labels ((deploy (name session closed?)
                             (%gap-ask (format nil "~a/deploy" front)
                                       (h "id" id "token" vm-token "name" name "session" session
@@ -188,7 +196,8 @@ SESSION-ID, closed or open."
                      (check "D: a session opened closed in a private lab is marked at the front"
                             (front-closed-session-marked? (session-id session) wallet)))))
             (setf (fdefinition 'gate-post) kept-gate
-                  (fdefinition 'author-account) kept-account)))))
+                  (fdefinition 'author-account) kept-account
+                  *runtime-rates-override* kept-rates)))))
     (let ((failures (remove t results :key #'cdr)))
       (list :passed (count t results :key #'cdr)
             :failed (length failures)

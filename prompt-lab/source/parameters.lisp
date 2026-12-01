@@ -520,14 +520,12 @@ while its author decides.  Never for a keyless visitor.")
   "Integer.  Days a closed work stays closed from when its session opened,
 unless its author decides first or the house gives it more.")
 
-(defparameter *closed-minimum-cents* 1000
-  "Number or nil.  The least a CLOSED deployment hosted here must bring the
-house in FEES each calendar month (cents; the user's rulings 49 and 61:
-$10 of fees), unless the house sets its own (the deployment's
-\"minimum_cents\", $0 included).  What falls short is due: the gate keeps
-the dues, carries a monetizing author's for up to three months and $30
-with the app running, and otherwise stops the hosting until they are paid
-exactly (deploy.lisp).  Nil: no minimum anywhere.")
+;; The least a CLOSED deployment hosted here must bring the house in FEES
+;; each calendar month is the gate's figure (closed-minimum-cents, below,
+;; from the gate's rates), unless the house sets a deployment's own
+;; ("minimum_cents", $0 included).  What falls short is due: the gate keeps
+;; the dues, carries a monetizing author's for a while with the app running,
+;; and otherwise stops the hosting until they are paid (deploy.lisp).
 
 (defparameter *closed-dues-takedown-days* 90
   "Integer.  Days a closed deployment may stay paused for unpaid monthly
@@ -572,17 +570,36 @@ refused until the next day.")
 name: <root>/<engine>/<name>/ holds deployment.json and model.lisp; the
 books are <root>/revenue.jsonl.")
 
-(defparameter *house-fee-percents*
-  '(:gendl (:open 10 :closed 15)
-    :solid (:open 15 :closed 20))
-  "Plist, engine -> plist. The house's share of what a deployment's users
-pay, its platform fee, in percent, by the engine the lab runs on
-(*engine*) and then by the deployment's source terms: open (the GNU
-Affero General Public License) or closed.  The closed rate is the open
-rate plus the standalone royalty for closed use of the engine; the solids
-engine's rates are five points above the free engine's, for what its
-hosting costs and what it runs on.  Written into each deployment's
-record when it is deployed: a later change here does not reach back.")
+;;
+;; THE RUNTIME FEES are the gate's: its rates door (<messages-url>/rates)
+;; answers the platform fee by source terms, the points a runtime's Lisp
+;; adds, a closed deployment's monthly minimum and the least toll of a
+;; translator run.  No figure lives here.  A lab that cannot read them
+;; deploys nothing rather than price from a default of its own; a figure
+;; frozen into a record when it was deployed is not reached back.
+;;
+
+(defparameter *rates-seconds* 300
+  "Integer.  Seconds the gate's rates are kept before they are asked again.")
+
+(defparameter *rates-retry-seconds* 30
+  "Integer.  Seconds a failed ask for the gate's rates is remembered, so a
+dark gate is not asked at every page.")
+
+(defparameter *rates-ask-seconds* 5
+  "Integer.  Seconds one ask for the gate's rates may take.")
+
+(defvar *runtime-rates* nil
+  "(time . table): the gate's last answer to the rates door, or (time . nil)
+after an ask that got none.")
+
+(defvar *runtime-rates-override* nil
+  "A hash table standing in for the gate's rates, as the door answers them;
+nil asks the gate.  For a test with no gate.")
+
+(defvar *pinned-fee-percents* nil
+  "The fee rates one deployment is being priced at, read once at its start
+so that every part of it sees the same figures.")
 
 (defparameter *toll-provider* :test
   "Keyword or nil. How a deployed app's tolls are taken: :test (granted at
@@ -662,11 +679,53 @@ settles (cyclops llm-gate.lisp); before that the share was taken with
 the fee and only booked, so the slider promised what nothing kept.  A
 stack's init sets 0 where its gate does pour.")
 
+(defun gate-rates ()
+  "The gate's runtime fees, a hash table as its rates door answers them
+(base, engine, closed_minimum_cents, translator_toll_least_cents,
+download_price_range), kept *rates-seconds*; nil when the gate gives none,
+remembered *rates-retry-seconds*."
+  (or *runtime-rates-override*
+      (let ((kept *runtime-rates*)
+            (now (get-universal-time)))
+        (if (and kept (< (- now (car kept)) (if (cdr kept) *rates-seconds* *rates-retry-seconds*)))
+            (cdr kept)
+            (let ((answer (multiple-value-bind (json status)
+                              (ignore-errors (gate-post "rates" (h) :seconds *rates-ask-seconds*))
+                            (and (eql status 200) (hash-table-p json)
+                                 (hash-table-p (gethash "base" json))
+                                 json))))
+              (setq *runtime-rates* (cons now answer))
+              answer)))))
+
+(defun runtime-lisp ()
+  "Keyword.  The Lisp this lab's deployments run on, as the gate's engine
+points name it: Allegro under the solids engine, CCL otherwise."
+  (if (eq *engine* :solid) :allegro :ccl))
+
 (defun house-fee-percents ()
-  "The fee rates for this lab's engine: the :open and :closed plist from
-*house-fee-percents*, the free engine's when the engine has none."
-  (or (getf *house-fee-percents* *engine*)
-      (getf *house-fee-percents* :gendl)))
+  "The platform fee this lab's deployments are priced at, (:open p :closed
+p) in percent: the gate's base by source terms plus the points its rates
+give this lab's Lisp (runtime-lisp); the pinned figures while a deployment
+is being priced.  Nil when the gate gives none."
+  (or *pinned-fee-percents*
+      (let* ((rates (gate-rates))
+             (base (and rates (gethash "base" rates)))
+             (engine (and rates (gethash "engine" rates)))
+             (open (and (hash-table-p base) (gethash "open" base)))
+             (closed (and (hash-table-p base) (gethash "closed" base)))
+             (points (or (and (hash-table-p engine)
+                              (gethash (string-downcase (symbol-name (runtime-lisp))) engine))
+                         0)))
+        (when (and (realp open) (realp closed) (realp points))
+          (list :open (+ open points) :closed (+ closed points))))))
+
+(defun closed-minimum-cents ()
+  "The least a closed deployment hosted here must bring the house in fees
+each calendar month, in cents, from the gate's rates; nil when the gate
+gives none."
+  (let* ((rates (gate-rates))
+         (cents (and rates (gethash "closed_minimum_cents" rates))))
+    (and (realp cents) cents)))
 
 (defun lab-house ()
   "This lab as Monocle knows it: where its deployments and books are kept,
@@ -681,15 +740,22 @@ name at the gate (*lab-name*) and whether this runtime keeps the books
                       :gate #'gate-ask :cents-per-unit *unit-cents*
                       :name *lab-name* :books? *books?*))
 
-(defun house-fee-percent (closed?) (monocle:fee-percent (lab-house) closed?))
+(defun house-fee-percent (closed?)
+  "The platform fee in percent for CLOSED? (or open) source terms, or nil
+when the gate gives no rates."
+  (let ((percents (house-fee-percents)))
+    (and percents (getf percents (if closed? :closed :open)))))
+
+(defun fee-percent-text (closed?)
+  "The platform fee for CLOSED? terms as the page says it: \"N%\", or words
+saying the gate has not told it."
+  (let ((percent (house-fee-percent closed?)))
+    (if percent (format nil "~d%" percent) "not available just now")))
 
 (defparameter *closed-source?* t
   "Boolean. Whether a visitor may open a session whose source is closed
 (deploy.lisp): chosen as the session opens, before its first prompt.")
 
-(defparameter *deployment-price-range* '(100 . 10000)
-  "Cons of integers. The least and the most a deployed model may ask for
-a download, in cents.")
 
 (defparameter *max-deployments* 200
   "Integer. Deployments this lab keeps for its engine, all owners together.")

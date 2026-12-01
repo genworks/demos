@@ -22,7 +22,8 @@
 ;; session chose when it opened.  Where money is taken is the author's
 ;; to decide: a web app's tollbooths (kinds.lisp), a deployed model's
 ;; price for a download.  Of what users pay the house keeps its hosting
-;; and licence fee (*house-fee-percents*, by the source terms) and the
+;; and license fee (house-fee-percents: the gate's rates, by the source
+;; terms and the runtime's Lisp, parameters.lisp) and the
 ;; author is owed the rest.  The lab keeps the terms and the books
 ;; (book-revenue!, revenue-report, payables).  No money moves yet: a
 ;; toll is a test payment (*toll-provider*), and a priced download opens
@@ -327,7 +328,11 @@ included; :keep, the deployment's files as they are; :auto (the sheet's
 Deploy), the session's files when it has any, else :keep -- a deploy that
 names no files keeps what the deployment has."
   (bt:with-lock-held (*deploy-lock*)
-    (let* ((closed? (session-closed? session))
+    (let* (;; the platform fee, read once from the gate's rates and pinned for
+           ;; the whole deployment (parameters.lisp); a private lab's front
+           ;; prices it there
+           (*pinned-fee-percents* (and (not *deploy-front*) (house-fee-percents)))
+           (closed? (session-closed? session))
            (name (and (stringp name) (string-downcase (string-trim " " name))))
            (existing (and (deployment-name? name) (deployment-record name)))
            (mine (session-deployment session))
@@ -356,6 +361,9 @@ names no files keeps what the deployment has."
                 account-problem why)))
       (cond
         ((not *deployments?*) (values nil "This lab deploys nothing."))
+        ;; never priced from a default: without the gate's rates, no deploy
+        ((and (not *deploy-front*) (null *pinned-fee-percents*))
+         (values nil "The platform fee could not be read just now, so nothing was deployed; try again in a moment."))
         ;; the clickwrap: the texts accepted at every deployment
         ((and (not accepted) (terms-required? :deploy))
          (values nil (terms-refusal :deploy)))
@@ -2701,15 +2709,15 @@ already is not booked twice."
 
 ;;
 ;; A CLOSED deployment's monthly minimum (the user's rulings 49 and 61,
-;; 2026-11-12: "$10 of fees to Genworks").  A closed app hosted here
-;; brings the house at least *closed-minimum-cents* of FEES a calendar
+;; 2026-11-12).  A closed app hosted here brings the house at least the
+;; gate's minimum (closed-minimum-cents, from its rates) in FEES a calendar
 ;; month, or what the house set for it ("minimum_cents", $0 included); an
 ;; open one owes none (ruling 44).  Once a month, for the month just
 ;; ended, its fees are reckoned from the books -- the fee the house keeps,
 ;; net of refunds and disputes, real payments only -- and what fell short is
 ;; told to the gate's host-minimum as that month's due, with the
 ;; deployment's author.  The gate keeps the dues: a monetizing author's
-;; are carried, the app running on, up to three months and $30; anyone
+;; are carried, the app running on, up to the gate's limits; anyone
 ;; else's, or past those, stop the hosting until paid -- exactly, at the
 ;; paused page's 'Pay what is due' (the gate's host-settle).  A deployment
 ;; its dues have kept paused *closed-dues-takedown-days* is taken down
@@ -2721,10 +2729,11 @@ already is not booked twice."
 
 (defun deployment-minimum (record)
   "The monthly minimum in cents of fees RECORD's deployment owes, or nil: a
-closed deployment's own, else *closed-minimum-cents*; an open one, none."
+closed deployment's own, else the gate's (closed-minimum-cents); an open
+one, none."
   (when (truthy? (gethash "closed" record))
     (let ((own (gethash "minimum_cents" record)))
-      (if (realp own) own *closed-minimum-cents*))))
+      (if (realp own) own (closed-minimum-cents)))))
 
 (defun deployment-fees-cents (name from to)
   "The fees the house kept on deployment NAME from FROM to before TO, net of
@@ -2759,7 +2768,9 @@ twice.  Answers the (name . due-cents) pairs the gate took."
              (file (minimums-file))
              (done (ignore-errors (string-trim '(#\Space #\Newline) (uiop:read-file-string file)))))
         (unless (and (not force?) (equal done key))
-          (let ((reported nil) (failed nil))
+          ;; a month reckoned without the gate's minimum would be written down
+          ;; as done with nothing reckoned: without it, the month waits
+          (let ((reported nil) (failed (null (closed-minimum-cents))))
             (dolist (record (deployment-records))
               (let ((name (gethash "name" record))
                     (minimum (deployment-minimum record))

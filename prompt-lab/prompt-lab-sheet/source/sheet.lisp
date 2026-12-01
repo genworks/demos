@@ -1084,14 +1084,14 @@ if(l&&l.session&&o[l.session])location.replace(~a+encodeURIComponent(l.session))
                                          ;; the hosting fee follows the box as it is ticked
                                          (htm (:p :class "pl-line pl-fee" :style "display:none" :|data-show| "!$opened"
                                                   "Platform fee: "
-                                                  (:b :|data-text| (format nil "$closedPick ? '~d%' : '~d%'"
-                                                                           (house-fee-percent t) (house-fee-percent nil)))
+                                                  (:b :|data-text| (format nil "$closedPick ? '~a' : '~a'"
+                                                                           (fee-percent-text t) (fee-percent-text nil)))
                                                   (:span :|data-show| "$closedPick"
                                                          (fmt " -- nobody else sees the work; decide within ~d days, or its source becomes public." *closed-days*))
                                                   (:span :|data-show| "!$closedPick" " -- open source, public as you build."))
                                               (:p :class "pl-line" :style "display:none" :|data-show| "$opened && $closed"
-                                                  (fmt "Closed source, ~d% platform fee: decide within ~d days -- the Decide panel -- or its source becomes public."
-                                                       (house-fee-percent t) *closed-days*)))
+                                                  (fmt "Closed source, platform fee ~a: decide within ~d days -- the Decide panel -- or its source becomes public."
+                                                       (fee-percent-text t) *closed-days*)))
                                          (htm (:p :class "pl-line" :style "display:none" :|data-show| "!$opened && $wallet && $closedPick"
                                                   (fmt "Only you see a closed work, for ~d days from its first build; then decide, or it becomes public under the GNU Affero General Public License." *closed-days*))))))
                               ;; a free public lab says what it is before the first build
@@ -1441,11 +1441,11 @@ if(l&&l.session&&o[l.session])location.replace(~a+encodeURIComponent(l.session))
                                              (:textarea :rows "2" :maxlength "400" :|data-bind:dblurb| ""))
                                      ;; the source terms were the session's choice as it opened
                                      (:p :class "pl-line" :|data-show| "!$closed"
-                                         (fmt "Open source, under the GNU Affero General Public License: it runs on Gendl, which is under that license, so the deployment offers its source to the people who use it, in a line at the foot of its page.  Of what its users pay, ~d% is the platform fee."
-                                              (house-fee-percent nil)))
+                                         (fmt "Open source, under the GNU Affero General Public License: it runs on Gendl, which is under that license, so the deployment offers its source to the people who use it, in a line at the foot of its page.  The platform fee on what its users pay: ~a."
+                                              (fee-percent-text nil)))
                                      (:p :class "pl-line" :|data-show| "$closed"
-                                         (fmt "Closed source, as you chose when the session opened: the house licenses the Gendl it runs on for closed use, so the deployment does not serve its source, and its pages carry nothing of the house.  Of what its users pay, ~d% is the platform fee."
-                                              (house-fee-percent t)))
+                                         (fmt "Closed source, as you chose when the session opened: the house licenses the Gendl it runs on for closed use, so the deployment does not serve its source, and its pages carry nothing of the house.  The platform fee on what its users pay: ~a."
+                                              (fee-percent-text t)))
                                      ;; the author's slider: points of every payment, on top of
                                      ;; the fee, for the community pot (deploy.lisp)
                                      (when *pot-percent-least*
@@ -1455,9 +1455,11 @@ if(l&&l.session&&o[l.session])location.replace(~a+encodeURIComponent(l.session))
                                                             :min (format nil "~d" *pot-percent-least*)
                                                             :max "50" :|data-bind:dpot| ""))
                                             (:p :class "pl-line"
-                                                (:span :|data-text|
-                                                       (format nil "'You receive ' + (($closed ? ~d : ~d) - Number($dpot)) + '% of what its users pay, after the card cost.'"
-                                                               (- 100 (house-fee-percent t)) (- 100 (house-fee-percent nil)))))))
+                                                (if (and (house-fee-percent t) (house-fee-percent nil))
+                                                    (htm (:span :|data-text|
+                                                                (format nil "'You receive ' + (($closed ? ~d : ~d) - Number($dpot)) + '% of what its users pay, after the card cost.'"
+                                                                        (- 100 (house-fee-percent t)) (- 100 (house-fee-percent nil)))))
+                                                    (htm (:span "What you receive follows the platform fee, which could not be read just now."))))))
                                      ;; the author's switch: a prepaid balance per visitor for the
                                      ;; app's tolls (the purse, deploy.lisp), how a toll under
                                      ;; Stripe's 50-cent minimum is taken

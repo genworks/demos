@@ -41,7 +41,6 @@
              #:*unit*
              #:*deployments?*
              #:*deployment-payments?*
-             #:*house-fee-percents*
              #:*closed-source?*
              #:*toll-provider*
              #:*lab-name*

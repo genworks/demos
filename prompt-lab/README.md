@@ -160,8 +160,11 @@ toll, and for a model a download it stands on); the state door answers
 
 Everything is priced and paid in money, in cents of the author's
 currency.  Of what users pay, the house keeps its
-**platform fee**: `*house-fee-percents*`, 10% of an open-source
-deployment's takings and 15% of a closed-source one's.  Where the house's
+**platform fee**, a percent by the deployment's source terms (open or
+closed) and the Lisp it runs on.  The figures are the house's gate's,
+which the lab reads from the gate's rates door when it deploys
+(`house-fee-percents`); the deploy form shows them, and a lab that cannot
+read them deploys nothing.  Where the house's
 gate pours it into the pot as each payment settles, the author may
 give more, to the lab's community pot that pays for
 everyone's builds: a slider on the Monetize form, from
