@@ -413,7 +413,14 @@ private session, into the private deployed root.  Answers {deployment} or
                               (gethash "name" mine)))
                      ;; closed only from a session marked closed as it opened,
                      ;; never on the deploy's word alone
-                     ((and closed? (not (front-closed-session-marked? session-id wallet)))
+                     ((and closed?
+                           (not (or (front-closed-session-marked? session-id wallet)
+                                    ;; or the front's own record: this session of
+                                    ;; this author's deployed it closed before (a
+                                    ;; session opened before sessions were marked)
+                                    (and existing (truthy? (gethash "closed" existing))
+                                         (equal (gethash "session" existing) session-id)
+                                         (equal (gethash "author" existing) wallet)))))
                       (refuse req ent net.aserve:*response-forbidden*
                               "This session was not marked closed source when it opened, so it deploys open source only."))
                      ;; the source terms stay what the deployment was made with

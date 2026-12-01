@@ -173,6 +173,15 @@ SESSION-ID, closed or open."
                    (check "C: the closed deployment takes a closed redeploy"
                           (and (eql 200 (nth-value 1 (deploy "gap-d" "sess-marked" t)))
                                (closed-at-front? "gap-d")))
+                   ;; a closed deployment made before sessions were marked: its
+                   ;; own session, never marked, still redeploys it closed
+                   (with-private-house (%gap-write-deployment "gap-legacy" "sess-legacy" t :author wallet))
+                   (check "D: a closed deployment from before marking redeploys from its own session"
+                          (and (eql 200 (nth-value 1 (deploy "gap-legacy" "sess-legacy" t)))
+                               (closed-at-front? "gap-legacy")))
+                   (check "D: ... but not from another unmarked session"
+                          (and (not (eql 200 (nth-value 1 (deploy "gap-legacy" "sess-stranger" t))))
+                               (equal "sess-legacy" (with-private-house (gethash "session" (deployment-record "gap-legacy"))))))
                    ;; D, the session's machine: marking a session closed tells the front
                    (let* ((*deploy-front* (list :url front :id id :token vm-token))
                           (session (%gap-closed-session)))
