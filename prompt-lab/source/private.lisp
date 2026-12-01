@@ -287,6 +287,73 @@ it writes every pass): taken, since every deployment's host is <name>.<domain>."
   "Whether this front takes deployments from private sessions."
   (and *private-spool* *private-deployed-root* t))
 
+;;
+;; SESSIONS MARKED CLOSED.  A private session's machine tells the front, as
+;; a session is opened closed-source and before it has deployed anything,
+;; that it is closed (deploy.lisp close-session-source!).  The front keeps
+;; that in its spool, by session and author, and takes a closed deployment
+;; only from a session so marked: never on the deploy's own word.  A session
+;; that has already deployed open is not marked.
+;;
+
+(defvar *front-closed-sessions-lock* (bt:make-lock "prompt-lab front closed sessions"))
+
+(defun front-closed-sessions-file ()
+  (and *private-spool* (format nil "~a/closed-sessions.json" (string-right-trim "/" *private-spool*))))
+
+(defun front-closed-sessions ()
+  "The sessions marked closed: hash tables {session, author, at}."
+  (let* ((file (front-closed-sessions-file))
+         (json (and file (probe-file file)
+                    (ignore-errors (with-open-file (in file :external-format :utf-8) (yason:parse in))))))
+    ;; yason reads a JSON array as a list unless told otherwise
+    (remove-if-not #'hash-table-p (cond ((listp json) json) ((vectorp json) (coerce json 'list))))))
+
+(defun front-closed-session-marked? (session wallet)
+  "Whether SESSION was marked closed for author WALLET."
+  (and (stringp session) (stringp wallet)
+       (find-if #'(lambda (entry) (and (equal (gethash "session" entry) session)
+                                       (equal (gethash "author" entry) wallet)))
+                (front-closed-sessions))
+       t))
+
+(defun mark-front-closed-session! (session wallet)
+  "Mark SESSION closed for author WALLET, once.  Written whole, to a file
+beside and then in place of the old one."
+  (bt:with-lock-held (*front-closed-sessions-lock*)
+    (unless (front-closed-session-marked? session wallet)
+      (let* ((entries (append (front-closed-sessions)
+                              (list (h "session" session "author" wallet "at" (get-universal-time)))))
+             (file (front-closed-sessions-file))
+             (tmp (format nil "~a.new" file)))
+        (with-open-file (out tmp :direction :output :if-exists :supersede :if-does-not-exist :create
+                                 :external-format :utf-8)
+          (write-string (encode (coerce entries 'vector)) out))
+        (uiop:rename-file-overwriting-target tmp file)))
+    t))
+
+(defun private-vm-closed-session-door (req ent)
+  "POST <prefix>/api/vm/closed-session {id, token, session}: the session's
+machine marks SESSION, just opened closed-source, as closed (above).
+Answers {marked}, or {error}."
+  (let* ((json (request-json req))
+         (request (private-session-request json))
+         (wallet (and request (gethash "wallet" request)))
+         (session (and json (gethash "session" json))))
+    (cond
+      ((not (private-deploys?)) (refuse req ent net.aserve:*response-not-found* "No private deployments here."))
+      ((null request) (refuse req ent net.aserve:*response-forbidden* "No such session."))
+      ((not (and (stringp session) (plusp (length session)) (<= (length session) 64)))
+       (refuse req ent "Name the session."))
+      ((with-private-house
+         (find-if #'(lambda (record) (and (equal (gethash "session" record) session)
+                                          (not (truthy? (gethash "closed" record)))))
+                  (private-author-deployments wallet)))
+       (refuse req ent net.aserve:*response-forbidden*
+               "This session has deployed open source; it cannot be marked closed now."))
+      (t (mark-front-closed-session! session wallet)
+         (respond-json req ent (h "marked" t))))))
+
 (defun private-vm-deploy-door (req ent)
   "POST <prefix>/api/vm/deploy: a monetizing author's web app, from their
 private session, into the private deployed root.  Answers {deployment} or
@@ -344,6 +411,14 @@ private session, into the private deployed root.  Answers {deployment} or
                      ((and mine (not (equal (gethash "name" mine) name)))
                       (refuse req ent "This session is deployed as ~a: deploy under that name again, or take it down first."
                               (gethash "name" mine)))
+                     ;; closed only from a session marked closed as it opened,
+                     ;; never on the deploy's word alone
+                     ((and closed? (not (front-closed-session-marked? session-id wallet)))
+                      (refuse req ent net.aserve:*response-forbidden*
+                              "This session was not marked closed source when it opened, so it deploys open source only."))
+                     ;; the source terms stay what the deployment was made with
+                     ((terms-change-refusal name existing closed?)
+                      (refuse req ent "~a" (terms-change-refusal name existing closed?)))
                      ((and (null existing) (>= (length (deployment-records)) *max-deployments*))
                       (refuse req ent "The private labs hold all the deployments they take."))
                      ((not (and (stringp model) (plusp (length model)) (< (length model) 1000000)))
@@ -784,6 +859,7 @@ given, for that host alone).  Needs *private-spool* and the gate (*messages-url*
     ;; the session doors: not host-scoped, since a session's VM reaches them
     ;; through the ship's proxy at whatever address it has for it
     (net.aserve:publish :path (format nil "~a/api/vm/deploy" *private-prefix*) :server server :function #'private-vm-deploy-door)
+    (net.aserve:publish :path (format nil "~a/api/vm/closed-session" *private-prefix*) :server server :function #'private-vm-closed-session-door)
     (net.aserve:publish :path (format nil "~a/api/vm/close" *private-prefix*) :server server :function #'private-vm-close-door)
     (net.aserve:publish :path (format nil "~a/api/vm/undeploy" *private-prefix*) :server server :function #'private-vm-undeploy-door)
     (net.aserve:publish :path (format nil "~a/api/vm/deployments" *private-prefix*) :server server :function #'private-vm-deployments-door)

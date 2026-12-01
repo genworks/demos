@@ -956,6 +956,11 @@ nobody else may look.  Values: true, or nil and the reason."
          (values nil "Everything made in the free public lab is public; private sessions are a rung up the ladder."))
         ((and private? (not (paid? session)))
          (values nil "A session may be made private once its author is trusted: a rung up the ladder from an author key."))
+        ;; a closed deployment's source stays out of sight: its session, every
+        ;; version and the log, as long as the deployment stands
+        ((and (not private?) (session-private? session)
+              (ignore-errors (funcall 'closed-deployment? (session-id session))))
+         (values nil "This session is the source of a closed-source deployment: it stays private while that deployment stands."))
         (t (unless (session-owner session) (setf (session-owner session) (new-owner-key)))
            (unless (eq private? (session-private? session))
              (setf (session-private? session) private?)

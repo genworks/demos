@@ -225,10 +225,26 @@ owner what is owed."
 
 (defun close-session-source! (session)
   "Mark SESSION, just opened, as closed-source: out of sight until it is
-deployed or reverts."
+deployed or reverts.  In a private lab the front is told now, before the
+session has deployed anything: the front takes a closed deployment only
+from a session it was told of this way (private.lisp)."
   (bt:with-lock-held (*kinds-lock*) (setf (gethash (session-id session) *closed-sessions*) t))
   (setf (session-private? session) t)
+  (when *deploy-front*
+    (unless (eql 200 (nth-value 1 (ignore-errors (front-post "closed-session" (h "session" (session-id session))))))
+      (log-event session :note "The private front could not be told that this session is closed source, so a deployment from it would be refused; open a new closed session to deploy closed.")))
   session)
+
+(defun terms-change-refusal (name existing closed?)
+  "Why a deploy as NAME under the source terms CLOSED? may not replace
+EXISTING, NAME's record (or nil when there is none), or nil when it may.  A
+deployment keeps the source terms it was made with: a redeploy, from any
+session, under the other terms is refused."
+  (when existing
+    (let ((was (and (truthy? (gethash "closed" existing)) t)))
+      (unless (eq was (and closed? t))
+        (format nil "~a is deployed as ~:[open~;closed~] source, and this deploy is ~:[open~;closed~] source: a deployment keeps the source terms it was made with, so it cannot be deployed again under the other terms."
+                name was closed?)))))
 
 (defun closed-deployment? (id)
   "Whether session ID has completed the Monetize flow: a closed deployment
@@ -293,7 +309,9 @@ nil when that one is free."
 (defun deploy-session! (session &key name title blurb payee pot-percent balance? accepted (files :auto))
   "Deploy what SESSION built as NAME.  Values: the record, or nil and the
 reason.  It must have a monetization story (monetizable?).  Its source is
-closed when the session was opened closed-source, else open.  POT-PERCENT
+closed when the session was opened closed-source, else open, and a
+deployment already standing as NAME keeps its own terms: a deploy under
+the other terms is refused (terms-change-refusal).  POT-PERCENT
 is the author's slider: points of every payment, on top of the fee, for
 the lab's community pot.  BALANCE? switches on a prepaid balance per
 visitor for the app's tolls (the purse).  With the :stripe provider PAYEE must have a
@@ -366,6 +384,9 @@ names no files keeps what the deployment has."
         ((and mine (not (equal (gethash "name" mine) name)))
          (values nil (format nil "This session is deployed as ~a: deploy under that name again, or take it down first."
                              (gethash "name" mine))))
+        ;; the source terms stay what the deployment was made with
+        ((terms-change-refusal name existing closed?)
+         (values nil (terms-change-refusal name existing closed?)))
         ((and (null existing) (>= (length (deployment-records)) *max-deployments*))
          (values nil "This lab holds all the deployments it takes."))
         ((and (not free?) (not (and (find #\@ payee) (> (length payee) 5))))

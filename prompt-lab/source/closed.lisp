@@ -293,6 +293,10 @@ Values: a notice for the author, or nil and the reason."
   (multiple-value-bind (session json directory) (closed-work id key)
     (let ((email (and (stringp email) (plusp (length email)) email)))
       (cond ((not (or session json)) (values nil "That is no closed work of yours."))
+            ;; as delete is, below: a closed deployment's source stays closed
+            ;; while the deployment stands
+            ((and (equal action "public") (ignore-errors (closed-deployment? id)))
+             (values nil "This work is deployed closed source: it stays closed while that deployment stands."))
             ((equal action "public")
              (open-closed-work! id :session session :json json :directory directory)
              "Your work is public now, under the GNU Affero General Public License.")
