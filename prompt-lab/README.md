@@ -263,6 +263,50 @@ header), and the session's `<prefix>/api/cli/deploy`, which asks the
 front whether the token may deploy that name for that session's author
 before it saves anything.  `test/cli-checks.lisp` checks them.
 
+### Launching a project that deploys itself from CI
+
+Whoever runs a private front can set a project up to deploy from CI,
+one deployment per branch, with no sheet and no session:
+`cli/pl-launch`.
+
+    pl-launch my-app --project group/my-app --envs main=my-app,devo=my-app-devo
+    pl-launch my-app --project group/my-app --envs main=my-app,devo=my-app-devo --dry-run
+
+For each `BRANCH=NAME` it has the front make NAME's command-line token
+(or keeps the one it made before, while the front still holds it),
+writes it to `~/.config/prompt-lab/NAME.token` (mode 600) for
+`pl-deploy`, sets the project's CI variable `PL_DEPLOY_TOKEN` for
+environment NAME (a File variable, masked and protected), and protects
+BRANCH when it is not.  Then it sets `PL_FRONT`, the front's address,
+and with `--needs group/lib` adds the project to the CI job token
+allowlist of a project its jobs fetch from.  Run again, it changes
+nothing that is already so; `--rotate` makes new tokens.  A CI job
+then deploys with
+
+    pl-deploy app.lisp --name "$CI_ENVIRONMENT_NAME"
+
+its settings written from `$PL_FRONT` and the token file
+`$PL_DEPLOY_TOKEN`.
+
+A name not deployed yet is held for its author by its token: nobody
+else may deploy it, and the first deploy with the token makes the
+deployment, through the same checks a deploy from the sheet passes.
+Revoking the token frees the name.  The author is the deployment's own
+when it is deployed, else that of `--like` (another deployment of
+theirs; by default the first environment's), or the key in
+`--author-file`.
+
+The front's door for it is `<prefix>/api/house/cli-token` (POST, the
+house's token in an `X-Prompt-Lab-House` header; `make`, `revoke`,
+`check` by a token's hash).  It answers only a request made straight
+to the front's own process: one that came through a proxy, as every
+request from the public and from a session's machine does, finds no
+door there.  Refusals are counted by address, and every request is
+logged without a token or a key in `<spool>/house-actions.jsonl`.
+`pl-launch` reads the house's token and a GitLab token (api scope) from
+files only its user can read, named in `~/.config/prompt-lab/launch.conf`;
+`pl-launch --help` lists the settings.
+
 ## Building from a drawing: uploaded files
 
 A visitor may hand the agent files to build from: a 2D drawing as a

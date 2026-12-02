@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+# pl-launch -- set a project up to deploy itself to a private front from CI:
+# a command-line token per environment, made by the house, kept in a file of
+# yours and in the project's CI variables, with no sheet and no session.
+#
+#   pl-launch APP --project GROUP/PROJECT --envs BRANCH=NAME[,BRANCH=NAME...]
+#             [--like NAME | --author-file FILE] [--needs GROUP/PROJECT]...
+#             [--rotate] [--dry-run] [--conf FILE]
+#
+# APP names the launch in what is printed.  Each BRANCH=NAME is an
+# environment: CI deploys BRANCH as deployment NAME (the CI job's
+# environment name), with NAME's own token.  For each one, pl-launch
+#
+#   1. keeps NAME's token when one it holds is still valid at the front (in
+#      ~/.config/prompt-lab/NAME.token, else the project's own variable), or
+#      has the house make a new one (--rotate: always a new one).  A name not
+#      deployed yet is reserved for its author by its token, and the first
+#      deploy with it makes the deployment.  The author is NAME's own when
+#      NAME is deployed, else the author of deployment --like (default: the
+#      first environment's NAME), or the key in --author-file;
+#   2. writes the token to ~/.config/prompt-lab/NAME.token (mode 600), where
+#      pl-deploy looks for it;
+#   3. sets the project's CI variable PL_DEPLOY_TOKEN for environment NAME:
+#      a File variable, masked and protected, created or updated;
+#   4. protects BRANCH, when it is not, so that protected variables reach it.
+#
+# Then it sets PL_FRONT (the front's public address, for every environment,
+# plain), and adds the project to the CI job token allowlist of each --needs
+# project its jobs fetch from, when it is not there yet.  Run again, it
+# changes nothing that is already so.  --dry-run asks and says, and changes
+# nothing anywhere.
+#
+# Settings, one "key = value" a line, in ~/.config/prompt-lab/launch.conf (or
+# --conf FILE, or $PL_LAUNCH_CONF):
+#
+#   house             = http://HOST:PORT/own-lab   the front's own room,
+#                       straight (the house door answers no request that came
+#                       through a proxy)
+#   house-token-file  = PATH                       the house's token
+#   front             = https://lab.example.com/own-lab  the front's public
+#                       address, which CI deploys through (PL_FRONT)
+#   gitlab            = https://gitlab.example.com
+#   gitlab-token-file = PATH       a personal access token with api scope, of
+#                       a maintainer of the project and of each --needs one
+#   token-dir         = ~/.config/prompt-lab       where the tokens are kept
+#   connect-to        = HOST:PORT:HOST2:PORT2      curl's --connect-to for
+#                       the house, for a development host (optional)
+#
+# The two token files must be readable by you alone (chmod 600).  No token is
+# printed, put on a command line or in an address: each goes to curl on its
+# standard input, and a request body holding one is a file only you can read.
+#
+# Exit: 0 done; 1 usage; 2 settings; 3 the house refused or is not
+# answering; 4 GitLab refused or is not answering.
+set -uo pipefail
+
+say() { printf '%-9s %s\n' "$1" "$2"; }
+die() { printf 'pl-launch: %s\n' "$2" >&2; exit "$1"; }
+
+APP=""; PROJECT=""; ENVS=""; LIKE=""; AUTHOR_FILE=""; NEEDS=(); ROTATE=0; DRY=0
+CONF=${PL_LAUNCH_CONF:-$HOME/.config/prompt-lab/launch.conf}
+while [ $# -gt 0 ]; do
+  case $1 in
+    --project) PROJECT=${2:-}; shift 2 ;;
+    --envs) ENVS=${2:-}; shift 2 ;;
+    --like) LIKE=${2:-}; shift 2 ;;
+    --author-file) AUTHOR_FILE=${2:-}; shift 2 ;;
+    --needs) [ -n "${2:-}" ] || die 1 "--needs wants a project"; NEEDS+=("$2"); shift 2 ;;
+    --rotate) ROTATE=1; shift ;;
+    --dry-run) DRY=1; shift ;;
+    --conf) CONF=${2:-}; shift 2 ;;
+    -h|--help) sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die 1 "unknown option $1 (see --help)" ;;
+    *) [ -z "$APP" ] && APP=$1 || die 1 "one app at a time"; shift ;;
+  esac
+done
+[ -n "$APP" ] && [ -n "$PROJECT" ] && [ -n "$ENVS" ] \
+  || die 1 "usage: pl-launch APP --project GROUP/PROJECT --envs BRANCH=NAME[,...] (see --help)"
+[ -n "$LIKE" ] && [ -n "$AUTHOR_FILE" ] && die 1 "--like or --author-file, not both"
+project_ok() { [[ $1 =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$ ]]; }
+project_ok "$PROJECT" || die 1 "$PROJECT: a project is GROUP/PROJECT"
+for p in ${NEEDS[@]+"${NEEDS[@]}"}; do project_ok "$p" || die 1 "$p: a project is GROUP/PROJECT"; done
+BRANCHES=(); NAMES=()
+IFS=, read -r -a PAIRS <<< "$ENVS"
+for pair in "${PAIRS[@]}"; do
+  [[ $pair =~ ^([A-Za-z0-9][A-Za-z0-9._/-]*)=([a-z][a-z0-9-]{2,39})$ ]] \
+    || die 1 "$pair: an environment is BRANCH=NAME, NAME 3 to 40 lower-case letters, digits and hyphens, a letter first"
+  BRANCHES+=("${BASH_REMATCH[1]}"); NAMES+=("${BASH_REMATCH[2]}")
+done
+LIKE=${LIKE:-${NAMES[0]}}
+[[ $LIKE =~ ^[a-z][a-z0-9-]{2,39}$ ]] || die 1 "--like names a deployment"
+
+# --- settings ---------------------------------------------------------------
+HOUSE=""; HOUSE_TOKEN_FILE=""; FRONT=""; GITLAB=""; GITLAB_TOKEN_FILE=""
+TOKEN_DIR=$HOME/.config/prompt-lab; CONNECT_TO=""
+[ -f "$CONF" ] && [ -r "$CONF" ] || die 2 "no settings at $CONF (see --help)"
+while IFS= read -r line; do
+  line=${line%%#*}; [[ $line =~ ^[[:space:]]*([a-z-]+)[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]] || continue
+  v=${BASH_REMATCH[2]}
+  case ${BASH_REMATCH[1]} in
+    house) HOUSE=${v%/} ;;
+    house-token-file) HOUSE_TOKEN_FILE=${v/#\~/$HOME} ;;
+    front) FRONT=${v%/} ;;
+    gitlab) GITLAB=${v%/} ;;
+    gitlab-token-file) GITLAB_TOKEN_FILE=${v/#\~/$HOME} ;;
+    token-dir) TOKEN_DIR=${v/#\~/$HOME} ;;
+    connect-to) CONNECT_TO=$v ;;
+  esac
+done < "$CONF"
+[ -n "$HOUSE" ] || die 2 "the settings name no house (house = http://HOST:PORT/own-lab)"
+[ -n "$FRONT" ] || die 2 "the settings name no front (front = https://.../own-lab)"
+[ -n "$GITLAB" ] || die 2 "the settings name no gitlab (gitlab = https://...)"
+[[ $FRONT =~ ^https?:// ]] && [[ $HOUSE =~ ^https?:// ]] && [[ $GITLAB =~ ^https?:// ]] \
+  || die 2 "house, front and gitlab are http(s) addresses"
+secret() { # FILE WHAT -> the file's first line, once its mode is checked
+  [ -n "$1" ] && [ -r "$1" ] || die 2 "no $2 file (see --help)"
+  case $(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1") in
+    600|400) ;;
+    *) die 2 "$1 may be read by others: chmod 600 it first" ;;
+  esac
+  head -n1 "$1" | tr -d ' \t\r\n'
+}
+HOUSE_TOKEN=$(secret "$HOUSE_TOKEN_FILE" house-token) || exit $?
+GITLAB_TOKEN=$(secret "$GITLAB_TOKEN_FILE" gitlab-token) || exit $?
+[ ${#HOUSE_TOKEN} -ge 16 ] || die 2 "$HOUSE_TOKEN_FILE does not hold the house's token"
+[ -n "$GITLAB_TOKEN" ] || die 2 "$GITLAB_TOKEN_FILE is empty"
+AUTHOR=""
+if [ -n "$AUTHOR_FILE" ]; then
+  AUTHOR=$(secret "$AUTHOR_FILE" author-key) || exit $?
+  [[ $AUTHOR =~ ^[0-9a-f]{16,64}$ ]] || die 2 "$AUTHOR_FILE does not hold an author key"
+fi
+
+# --- requests -------------------------------------------------------------------
+TMP=$(mktemp -d); chmod 700 "$TMP"; trap 'rm -rf "$TMP"' EXIT
+umask 077
+CODE=0
+request() { # HEADER-LINE METHOD URL [BODY-FILE] [CONNECT-TO] -> $TMP/out, $CODE
+  CODE=$({ printf 'header = "%s"\n' "$1"
+           [ -n "${5:-}" ] && printf 'connect-to = "%s"\n' "$5"
+           printf 'request = "%s"\nurl = "%s"\n' "$2" "$3"
+           [ -n "${4:-}" ] && printf 'header = "Content-Type: application/json"\ndata-binary = "@%s"\n' "$4"
+         } | curl -sS -m 60 -o "$TMP/out" -w '%{http_code}' -K - 2>"$TMP/err" || true)
+  CODE=${CODE:-000}
+}
+house() { request "X-Prompt-Lab-House: $HOUSE_TOKEN" POST "$HOUSE/api/house/cli-token" "$1" "$CONNECT_TO"; }
+gitlab() { request "PRIVATE-TOKEN: $GITLAB_TOKEN" "$1" "$GITLAB/api/v4/$2" "${3:-}"; }
+jstr() { # KEY -> the first "KEY":"..." of the answer
+  grep -o "\"$1\":\"\\(\\\\.\\|[^\"\\\\]\\)*\"" "$TMP/out" | head -1 | sed -e "s/^\"$1\":\"//" -e 's/"$//' -e 's/\\n/ /g' -e 's/\\"/"/g' -e 's/\\\\/\\/g'
+}
+jraw() { grep -o "\"$1\":[^,}]*" "$TMP/out" | head -1 | cut -d: -f2-; }
+enc() { # TEXT -> TEXT for a URL path segment or query value
+  local s=$1 out="" c i
+  for (( i = 0; i < ${#s}; i++ )); do
+    c=${s:i:1}
+    case $c in [A-Za-z0-9._~-]) out+=$c ;; *) out+=$(printf '%%%02X' "'$c") ;; esac
+  done
+  printf '%s' "$out"
+}
+sha() { sha256sum 2>/dev/null | cut -d' ' -f1 || shasum -a 256 | cut -d' ' -f1; }
+house_failed() {
+  case $CODE in
+    000|5??) die 3 "the house at $HOUSE is not answering ($CODE): $(head -c 200 "$TMP/err")" ;;
+    404) die 3 "no house door at $HOUSE (404): it must be the front's own room, straight, not through a proxy, with a house token set" ;;
+    *) die 3 "the house refused ($CODE): $(jstr error)" ;;
+  esac
+}
+gitlab_failed() { # WHAT
+  case $CODE in
+    000|5??) die 4 "GitLab is not answering ($CODE) on $1: $(head -c 200 "$TMP/err")" ;;
+    *) die 4 "GitLab refused $1 ($CODE): $(jstr message)$(jstr error)$(grep -o '"message":{[^}]*}' "$TMP/out" | head -1)" ;;
+  esac
+}
+valid_at_house() { # TOKEN NAME -> true when the front holds TOKEN for NAME
+  [[ $1 =~ ^pltok_[0-9a-f]{32}$ ]] || return 1
+  printf '{"action":"check","name":"%s","hash":"%s"}' "$2" "$(printf '%s' "$1" | sha)" > "$TMP/check"
+  house "$TMP/check"
+  [ "$CODE" = 200 ] || house_failed
+  [ "$(jraw valid)" = true ]
+}
+
+# --- the projects ------------------------------------------------------------------
+[ $DRY = 1 ] && say dry-run "nothing will be changed"
+gitlab GET "projects/$(enc "$PROJECT")"
+[ "$CODE" = 200 ] || gitlab_failed "the project $PROJECT"
+PID=$(jraw id); PATH_NS=$(jstr path_with_namespace)
+say project "$APP: $PATH_NS (id $PID)"
+
+# --- each environment ------------------------------------------------------------
+var_body() { # FILE KEY VALUE-FILE TYPE MASKED PROTECTED SCOPE -> a JSON body in FILE
+  { printf '{"key":"%s","value":"' "$2"; tr -d '\n' < "$3"
+    printf '","variable_type":"%s","masked":%s,"protected":%s,"environment_scope":"%s"}' "$4" "$5" "$6" "$7"; } > "$1"
+}
+set_variable() { # KEY VALUE-FILE TYPE MASKED PROTECTED SCOPE
+  local key=$1 vfile=$2 type=$3 masked=$4 protected=$5 scope=$6 what
+  what="$key ($scope)"
+  gitlab GET "projects/$PID/variables/$key?filter%5Benvironment_scope%5D=$(enc "$scope")"
+  case $CODE in
+    200)
+      if [ "$(jstr value)" = "$(tr -d '\n' < "$vfile")" ] && [ "$(jstr variable_type)" = "$type" ] \
+         && [ "$(jraw masked)" = "$masked" ] && [ "$(jraw protected)" = "$protected" ]; then
+        say variable "$what: as it should be"; return
+      fi
+      if [ $DRY = 1 ]; then say variable "$what: would be updated"; return; fi
+      var_body "$TMP/var" "$key" "$vfile" "$type" "$masked" "$protected" "$scope"
+      gitlab PUT "projects/$PID/variables/$key?filter%5Benvironment_scope%5D=$(enc "$scope")" "$TMP/var"
+      [ "$CODE" = 200 ] || gitlab_failed "updating $what"
+      say variable "$what: updated" ;;
+    404)
+      if [ $DRY = 1 ]; then say variable "$what: would be created"; return; fi
+      var_body "$TMP/var" "$key" "$vfile" "$type" "$masked" "$protected" "$scope"
+      gitlab POST "projects/$PID/variables" "$TMP/var"
+      [ "$CODE" = 201 ] || gitlab_failed "creating $what"
+      say variable "$what: created" ;;
+    *) gitlab_failed "reading $what" ;;
+  esac
+  rm -f "$TMP/var"
+}
+protect_branch() { # BRANCH
+  gitlab GET "projects/$PID/protected_branches/$(enc "$1")"
+  case $CODE in
+    200) say branch "$1: protected already" ;;
+    404) if [ $DRY = 1 ]; then say branch "$1: would be protected (maintainers push and merge)"; return; fi
+         printf '{"name":"%s","push_access_level":40,"merge_access_level":40}' "$1" > "$TMP/pb"
+         gitlab POST "projects/$PID/protected_branches" "$TMP/pb"
+         [ "$CODE" = 201 ] || gitlab_failed "protecting $1"
+         say branch "$1: protected (maintainers push and merge)" ;;
+    *) gitlab_failed "reading $1's protection" ;;
+  esac
+}
+
+mkdir -p "$TOKEN_DIR" && chmod 700 "$TOKEN_DIR" || die 2 "cannot make $TOKEN_DIR"
+for i in "${!NAMES[@]}"; do
+  NAME=${NAMES[$i]}; BRANCH=${BRANCHES[$i]}; FILE=$TOKEN_DIR/$NAME.token
+  say env "$BRANCH -> $NAME"
+  TOKEN=""; FROM=""
+  if [ $ROTATE = 0 ]; then
+    # a token already made, mine or the project's, while the front still holds it
+    if [ -r "$FILE" ]; then
+      t=$(tr -d ' \t\r\n' < "$FILE")
+      valid_at_house "$t" "$NAME" && { TOKEN=$t; FROM="kept, still valid at the front"; }
+    fi
+    if [ -z "$TOKEN" ]; then
+      gitlab GET "projects/$PID/variables/PL_DEPLOY_TOKEN?filter%5Benvironment_scope%5D=$(enc "$NAME")"
+      case $CODE in
+        200) t=$(jstr value | tr -d ' \t\r\n')
+             valid_at_house "$t" "$NAME" && { TOKEN=$t; FROM="kept from the project's variable, still valid at the front"; } ;;
+        404) ;;
+        *) gitlab_failed "reading PL_DEPLOY_TOKEN ($NAME)" ;;
+      esac
+    fi
+  fi
+  if [ -z "$TOKEN" ]; then
+    if [ $DRY = 1 ]; then
+      say token "$NAME: the house would make one$([ $ROTATE = 1 ] && echo ' (rotated)')"
+      protect_branch "$BRANCH"; say variable "PL_DEPLOY_TOKEN ($NAME): would be set"; continue
+    fi
+    if [ -n "$AUTHOR" ]; then printf '{"action":"make","name":"%s","author":"%s"}' "$NAME" "$AUTHOR" > "$TMP/make"
+    else printf '{"action":"make","name":"%s","like":"%s"}' "$NAME" "$LIKE" > "$TMP/make"; fi
+    house "$TMP/make"; rm -f "$TMP/make"
+    [ "$CODE" = 200 ] || house_failed
+    TOKEN=$(jstr token); RESERVED=$(jraw reserved); rm -f "$TMP/out"
+    [[ $TOKEN =~ ^pltok_[0-9a-f]{32}$ ]] || die 3 "the house answered no token for $NAME"
+    FROM="made by the house$([ "$RESERVED" = true ] && echo ", $NAME reserved until its first deploy")"
+  fi
+  # the token, to its file and to CI; never to the screen
+  printf '%s\n' "$TOKEN" > "$TMP/token"
+  if [ $DRY = 0 ] && ! cmp -s "$TMP/token" "$FILE" 2>/dev/null; then
+    cp "$TMP/token" "$FILE.new" && chmod 600 "$FILE.new" && mv "$FILE.new" "$FILE" || die 2 "cannot write $FILE"
+  fi
+  [ $DRY = 0 ] && chmod 600 "$FILE"
+  say token "$NAME: $FROM; in $FILE (600)"
+  protect_branch "$BRANCH"
+  set_variable PL_DEPLOY_TOKEN "$TMP/token" file true true "$NAME"
+  rm -f "$TMP/token"; TOKEN=""; t=""
+done
+
+printf '%s' "$FRONT" > "$TMP/front"
+set_variable PL_FRONT "$TMP/front" env_var false false "*"
+
+# --- the projects its jobs fetch from ----------------------------------------------
+for p in ${NEEDS[@]+"${NEEDS[@]}"}; do
+  # the allowlist's doors take a project by its number, not its path
+  gitlab GET "projects/$(enc "$p")"
+  [ "$CODE" = 200 ] || gitlab_failed "the project $p"
+  NID=$(jraw id)
+  gitlab GET "projects/$NID/job_token_scope/allowlist?per_page=100"
+  [ "$CODE" = 200 ] || gitlab_failed "$p's job token allowlist"
+  if grep -q "\"path_with_namespace\":\"$PATH_NS\"" "$TMP/out"; then
+    say allowlist "$p admits $PATH_NS's jobs already"
+  elif [ $DRY = 1 ]; then
+    say allowlist "$p would admit $PATH_NS's jobs"
+  else
+    printf '{"target_project_id":%s}' "$PID" > "$TMP/al"
+    gitlab POST "projects/$NID/job_token_scope/allowlist" "$TMP/al"
+    [ "$CODE" = 201 ] || gitlab_failed "adding $PATH_NS to $p's job token allowlist"
+    say allowlist "$p now admits $PATH_NS's jobs"
+  fi
+done
+say done "$APP: $([ $DRY = 1 ] && echo 'nothing changed (dry run)' || echo 'set up')"
