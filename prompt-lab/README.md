@@ -305,7 +305,11 @@ door there.  Refusals are counted by address, and every request is
 logged without a token or a key in `<spool>/house-actions.jsonl`.
 `pl-launch` reads the house's token and a GitLab token (api scope) from
 files only its user can read, named in `~/.config/prompt-lab/launch.conf`;
-`pl-launch --help` lists the settings.
+`pl-launch --help` lists the settings.  Where the front's process cannot
+be reached straight from your machine, `house-ssh` has `pl-launch` ask the
+house from inside the front's container on its own host, through ssh and
+`docker exec`: the house's token is then read there and never leaves that
+host, and no tunnel is needed.
 
 ## Building from a drawing: uploaded files
 

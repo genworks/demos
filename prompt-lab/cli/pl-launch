@@ -46,9 +46,24 @@
 #   connect-to        = HOST:PORT:HOST2:PORT2      curl's --connect-to for
 #                       the house, for a development host (optional)
 #
-# The two token files must be readable by you alone (chmod 600).  No token is
-# printed, put on a command line or in an address: each goes to curl on its
-# standard input, and a request body holding one is a file only you can read.
+# Or, with no tunnel to the front's room, the house is asked from inside that
+# room on the front's own host: pl-launch sends a short script through ssh,
+# which finds the room with docker and runs curl in it.  The house token is
+# read there and never leaves; only the house's answer comes back.
+#
+#   house-ssh         = HOST       the front's host, as your ssh names it
+#                       ("local": the docker on this machine)
+#   ssh-command       = ssh        the ssh to run (default ssh), e.g. ssh.exe
+#   house-room        = NAME       the room's compose service name
+#   house             = http://127.0.0.1:PORT/own-lab  as the room sees it
+#   house-token-file  = PATH       the house token's path inside the room
+#
+# The token files on this machine must be readable by you alone (chmod 600).
+# No token is printed, put on a command line or in an address: each goes to
+# curl on its standard input, and a request body holding one is a file only
+# you can read.  Asked from inside the room, the house token goes from its
+# file to curl through a pipe there, and the script and the request body
+# travel on ssh's standard input.
 #
 # Exit: 0 done; 1 usage; 2 settings; 3 the house refused or is not
 # answering; 4 GitLab refused or is not answering.
@@ -69,7 +84,7 @@ while [ $# -gt 0 ]; do
     --rotate) ROTATE=1; shift ;;
     --dry-run) DRY=1; shift ;;
     --conf) CONF=${2:-}; shift 2 ;;
-    -h|--help) sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '/^set -uo/q; 2,$s/^# \{0,1\}//p' "$0"; exit 0 ;;
     -*) die 1 "unknown option $1 (see --help)" ;;
     *) [ -z "$APP" ] && APP=$1 || die 1 "one app at a time"; shift ;;
   esac
@@ -93,6 +108,7 @@ LIKE=${LIKE:-${NAMES[0]}}
 # --- settings ---------------------------------------------------------------
 HOUSE=""; HOUSE_TOKEN_FILE=""; FRONT=""; GITLAB=""; GITLAB_TOKEN_FILE=""
 TOKEN_DIR=$HOME/.config/prompt-lab; CONNECT_TO=""
+HOUSE_SSH=""; SSH_CMD=(ssh); HOUSE_ROOM=""
 [ -f "$CONF" ] && [ -r "$CONF" ] || die 2 "no settings at $CONF (see --help)"
 while IFS= read -r line; do
   line=${line%%#*}; [[ $line =~ ^[[:space:]]*([a-z-]+)[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]] || continue
@@ -105,6 +121,9 @@ while IFS= read -r line; do
     gitlab-token-file) GITLAB_TOKEN_FILE=${v/#\~/$HOME} ;;
     token-dir) TOKEN_DIR=${v/#\~/$HOME} ;;
     connect-to) CONNECT_TO=$v ;;
+    house-ssh) HOUSE_SSH=$v ;;
+    ssh-command) read -r -a SSH_CMD <<< "$v" ;;
+    house-room) HOUSE_ROOM=$v ;;
   esac
 done < "$CONF"
 [ -n "$HOUSE" ] || die 2 "the settings name no house (house = http://HOST:PORT/own-lab)"
@@ -120,9 +139,21 @@ secret() { # FILE WHAT -> the file's first line, once its mode is checked
   esac
   head -n1 "$1" | tr -d ' \t\r\n'
 }
-HOUSE_TOKEN=$(secret "$HOUSE_TOKEN_FILE" house-token) || exit $?
+HOUSE_TOKEN=""
+if [ -n "$HOUSE_SSH" ]; then
+  # the house asked inside its room: nothing of it is read here, and what goes
+  # into the script is checked to hold nothing a shell or curl would read as more
+  [[ $HOUSE_SSH =~ ^[A-Za-z0-9@._:-]+$ ]] || die 2 "house-ssh names a host as your ssh knows it, or local"
+  [[ $HOUSE_ROOM =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die 2 "with house-ssh, house-room names the room's compose service"
+  [[ $HOUSE_TOKEN_FILE =~ ^/[A-Za-z0-9._/-]+$ ]] || die 2 "with house-ssh, house-token-file is the house token's path inside the room"
+  [[ $HOUSE =~ ^https?://[A-Za-z0-9._:/-]+$ ]] || die 2 "with house-ssh, house is the room's own address, e.g. http://127.0.0.1:PORT/own-lab"
+  [ -z "$CONNECT_TO" ] || die 2 "connect-to is for a house asked over http, not with house-ssh"
+  [ ${#SSH_CMD[@]} -gt 0 ] || die 2 "ssh-command is empty"
+else
+  HOUSE_TOKEN=$(secret "$HOUSE_TOKEN_FILE" house-token) || exit $?
+  [ ${#HOUSE_TOKEN} -ge 16 ] || die 2 "$HOUSE_TOKEN_FILE does not hold the house's token"
+fi
 GITLAB_TOKEN=$(secret "$GITLAB_TOKEN_FILE" gitlab-token) || exit $?
-[ ${#HOUSE_TOKEN} -ge 16 ] || die 2 "$HOUSE_TOKEN_FILE does not hold the house's token"
 [ -n "$GITLAB_TOKEN" ] || die 2 "$GITLAB_TOKEN_FILE is empty"
 AUTHOR=""
 if [ -n "$AUTHOR_FILE" ]; then
@@ -142,7 +173,39 @@ request() { # HEADER-LINE METHOD URL [BODY-FILE] [CONNECT-TO] -> $TMP/out, $CODE
          } | curl -sS -m 60 -o "$TMP/out" -w '%{http_code}' -K - 2>"$TMP/err" || true)
   CODE=${CODE:-000}
 }
-house() { request "X-Prompt-Lab-House: $HOUSE_TOKEN" POST "$HOUSE/api/house/cli-token" "$1" "$CONNECT_TO"; }
+house_in_room() { # BODY-FILE -> $TMP/out, $CODE, the request made inside the room
+  local body
+  body=$(tr -d '\n' < "$1")
+  case $body in *[\'\\]*) die 3 "a request for the house holds a quote or a backslash" ;; esac
+  body=${body//\"/\\\"}
+  # the script for the front's host: find the one room, and in it read the
+  # house token and hand it to curl through a pipe (printf is the shell's own)
+  cat > "$TMP/remote" <<EOF
+c=\$(docker ps -q --filter label=com.docker.compose.service=$HOUSE_ROOM)
+case \$(printf '%s\n' "\$c" | grep -c .) in
+  0) printf '\n997\n'; exit 0 ;;
+  1) ;;
+  *) printf '\n996\n'; exit 0 ;;
+esac
+docker exec -i "\$c" sh -s <<'PL_LAUNCH_ROOM'
+f='$HOUSE_TOKEN_FILE'
+[ -r "\$f" ] || { printf '\n998\n'; exit 0; }
+printf 'header = "X-Prompt-Lab-House: %s"\nheader = "Content-Type: application/json"\nrequest = "POST"\nurl = "%s"\ndata-raw = "%s"\n' "\$(head -n 1 "\$f" | tr -d ' \t\r\n')" '$HOUSE/api/house/cli-token' '$body' | curl -sS -m 60 -K - -w '\n%{http_code}\n'
+PL_LAUNCH_ROOM
+EOF
+  if [ "$HOUSE_SSH" = local ]; then sh -s < "$TMP/remote" > "$TMP/raw" 2>"$TMP/err"
+  else "${SSH_CMD[@]}" "$HOUSE_SSH" sh -s < "$TMP/remote" > "$TMP/raw" 2>"$TMP/err"; fi
+  tr -d '\r' < "$TMP/raw" > "$TMP/raw2"; rm -f "$TMP/raw" "$TMP/remote"
+  CODE=$(tail -n 1 "$TMP/raw2")
+  [[ $CODE =~ ^[0-9]{3}$ ]] || CODE=000
+  sed '$d' "$TMP/raw2" > "$TMP/out"; rm -f "$TMP/raw2"
+}
+house() {
+  if [ -n "$HOUSE_SSH" ]; then house_in_room "$1"
+  else request "X-Prompt-Lab-House: $HOUSE_TOKEN" POST "$HOUSE/api/house/cli-token" "$1" "$CONNECT_TO"; fi
+}
+HOUSE_WHERE=$HOUSE
+[ -n "$HOUSE_SSH" ] && HOUSE_WHERE="$HOUSE (in the $HOUSE_ROOM room on $HOUSE_SSH)"
 gitlab() { request "PRIVATE-TOKEN: $GITLAB_TOKEN" "$1" "$GITLAB/api/v4/$2" "${3:-}"; }
 jstr() { # KEY -> the first "KEY":"..." of the answer
   grep -o "\"$1\":\"\\(\\\\.\\|[^\"\\\\]\\)*\"" "$TMP/out" | head -1 | sed -e "s/^\"$1\":\"//" -e 's/"$//' -e 's/\\n/ /g' -e 's/\\"/"/g' -e 's/\\\\/\\/g'
@@ -159,8 +222,11 @@ enc() { # TEXT -> TEXT for a URL path segment or query value
 sha() { sha256sum 2>/dev/null | cut -d' ' -f1 || shasum -a 256 | cut -d' ' -f1; }
 house_failed() {
   case $CODE in
-    000|5??) die 3 "the house at $HOUSE is not answering ($CODE): $(head -c 200 "$TMP/err")" ;;
-    404) die 3 "no house door at $HOUSE (404): it must be the front's own room, straight, not through a proxy, with a house token set" ;;
+    996) die 3 "more than one running room is labelled $HOUSE_ROOM on $HOUSE_SSH" ;;
+    997) die 3 "no running room labelled $HOUSE_ROOM on $HOUSE_SSH, or docker there is not yours to ask: $(head -c 200 "$TMP/err")" ;;
+    998) die 3 "no house token at $HOUSE_TOKEN_FILE in the $HOUSE_ROOM room on $HOUSE_SSH" ;;
+    000|5??) die 3 "the house at $HOUSE_WHERE is not answering ($CODE): $(head -c 200 "$TMP/err")" ;;
+    404) die 3 "no house door at $HOUSE_WHERE (404): it must be the front's own room, straight, not through a proxy, with a house token set" ;;
     *) die 3 "the house refused ($CODE): $(jstr error)" ;;
   esac
 }
