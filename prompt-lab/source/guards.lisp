@@ -109,6 +109,61 @@ one allocation."
 
 
 ;;
+;; THE HOUSE'S DOORS.  A door the house alone uses -- house/cli-token,
+;; house/withdraw and house/minimum at the private front, house/withdraw,
+;; house/minimum and closed-extend at a lab -- answers only a request made
+;; straight to its own room, carrying the house's token (*house-token-file*)
+;; in an X-Prompt-Lab-House header.  A request that came through a proxy
+;; carries a forwarding header, and finds no door; a token in the address is
+;; refused, never taken.  Refusals of a token are counted by address
+;; (*max-house-refusals-per-address*); past the day's limit even the house's
+;; own token is turned away.  The house reaches its doors from the room's
+;; own host: inside the room, or through a tunnel to it.
+;;
+
+(defparameter *proxy-headers*
+  '(:x-forwarded-for :forwarded :x-real-ip :cf-connecting-ip :via :x-forwarded-host)
+  "Headers a proxy adds on the way.  A house door answers no request
+carrying one.")
+
+(defun proxied-request? (req)
+  "True when REQ came through a proxy (it carries a forwarding header)."
+  (and (find-if #'(lambda (header)
+                    (let ((value (net.aserve:header-slot-value req header)))
+                      (and (stringp value) (plusp (length value)))))
+                *proxy-headers*)
+       t))
+
+(defun house-request? (req)
+  "True when REQ carries the house's token in its X-Prompt-Lab-House header."
+  (let ((token (house-token))
+        (given (net.aserve:header-slot-value req :x-prompt-lab-house)))
+    (and token (stringp given) (string= given token))))
+
+(defun house-door-refusal (req)
+  "Nil when REQ may use a house door (see THE HOUSE'S DOORS).  Otherwise a
+list (RESPONSE TEXT OUTCOME): the answer to give and a word for a log.  A
+refused token is counted against the address; a door not there is not,
+since behind a proxy the address is only the caller's claim."
+  (let ((address (client-address req)))
+    (flet ((counted (text outcome)
+             (count-address! address :house-refusals)
+             (list net.aserve:*response-forbidden* text outcome)))
+      (cond ((proxied-request? req)
+             (list net.aserve:*response-not-found* "Not here." "no door: through a proxy"))
+            ((null (house-token))
+             (list net.aserve:*response-not-found* "Not here." "no door: no house token"))
+            ((address-over-limit? address :house-refusals)
+             (list net.aserve:*response-forbidden* "That is enough from this address for today."
+                   "refused: over the day's limit"))
+            ((assoc "token" (net.aserve:request-query req :post nil) :test #'string-equal)
+             (counted "Send the house's token in an X-Prompt-Lab-House header, never in the address."
+                      "refused: a token in the address"))
+            ((not (house-request? req))
+             (counted "Not yours." "refused: not the house's token"))))))
+
+
+;;
 ;; The automated lane.  Where a human check stands at the prompt door, a
 ;; script or an agent that comes to build has no way through it; some of
 ;; what such callers ask for is worth having, so a prompt that carries NO

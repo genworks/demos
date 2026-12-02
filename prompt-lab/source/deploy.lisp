@@ -471,12 +471,11 @@ nil and the reason."
                t)))))
 
 (defun house-withdraw-door (req ent)
-  "POST <prefix>/api/house/withdraw?name=<deployment> with the house's token
-(X-Prompt-Lab-House, or token=): free hosting withdrawn, the deployment
-taken down.  404 where there is no house token, 403 for a wrong one."
-  (let ((name (query-value req "name")))
-    (cond ((null (house-token)) (refuse req ent net.aserve:*response-not-found* "Not here."))
-          ((not (house-request? req)) (refuse req ent net.aserve:*response-forbidden* "Not yours."))
+  "POST <prefix>/api/house/withdraw?name=<deployment>, a house door (guards.lisp
+THE HOUSE'S DOORS): free hosting withdrawn, the deployment taken down."
+  (let ((name (query-value req "name"))
+        (refusal (house-door-refusal req)))
+    (cond (refusal (refuse req ent (first refusal) "~a" (second refusal)))
           (t (multiple-value-bind (ok? reason) (withdraw-free-deployment! name)
                (if ok?
                    (respond-json req ent (h "withdrawn" name))
@@ -2859,16 +2858,15 @@ it), or back to the default with nil.  Answers the record, or nil."
         record))))
 
 (defun house-minimum-door (req ent)
-  "POST <prefix>/api/house/minimum?name=<deployment>&cents=<n|default> with
-the house's token: a closed deployment's own monthly minimum, $0 included,
-or back to the house's default.  404 where there is no house token, 403 for
-a wrong one."
+  "POST <prefix>/api/house/minimum?name=<deployment>&cents=<n|default>, a
+house door (guards.lisp THE HOUSE'S DOORS): a closed deployment's own monthly
+minimum, $0 included, or back to the house's default."
   (let* ((name (query-value req "name"))
          (given (query-value req "cents"))
          (cents (cond ((equal given "default") nil)
-                      (t (ignore-errors (parse-integer (or given "")))))))
-    (cond ((null (house-token)) (refuse req ent net.aserve:*response-not-found* "Not here."))
-          ((not (house-request? req)) (refuse req ent net.aserve:*response-forbidden* "Not yours."))
+                      (t (ignore-errors (parse-integer (or given ""))))))
+         (refusal (house-door-refusal req)))
+    (cond (refusal (refuse req ent (first refusal) "~a" (second refusal)))
           ((not (or (equal given "default") (and (integerp cents) (>= cents 0))))
            (refuse req ent "Say cents=N (0 or more) or cents=default."))
           (t (let ((record (set-deployment-minimum! name cents)))

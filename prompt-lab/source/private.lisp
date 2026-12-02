@@ -759,26 +759,6 @@ there is none and the author may open one."
 ;; token or an author key, in <spool>/house-actions.jsonl.
 ;;
 
-(defparameter *proxy-headers*
-  '(:x-forwarded-for :forwarded :x-real-ip :cf-connecting-ip :via :x-forwarded-host)
-  "Headers a proxy adds on the way.  A house door that answers only requests
-made straight to its room refuses any request carrying one.")
-
-(defun proxied-request? (req)
-  "True when REQ came through a proxy (it carries a forwarding header)."
-  (and (find-if #'(lambda (header)
-                    (let ((value (net.aserve:header-slot-value req header)))
-                      (and (stringp value) (plusp (length value)))))
-                *proxy-headers*)
-       t))
-
-(defun house-header-request? (req)
-  "True when REQ carries the house's token in its X-Prompt-Lab-House header
-(never token= in the address, which request logs keep)."
-  (let ((token (house-token))
-        (given (net.aserve:header-slot-value req :x-prompt-lab-house)))
-    (and token (stringp given) (string= given token))))
-
 (defun author-key? (key)
   (and (stringp key) (<= 16 (length key) 64) (every #'(lambda (c) (digit-char-p c 16)) key)))
 
@@ -822,23 +802,17 @@ when it can."
 (defun private-house-cli-token-door (req ent)
   "POST <prefix>/api/house/cli-token (see THE HOUSE'S COMMAND-LINE TOKENS):
 make, revoke or check a deployment's command-line token, for the house."
-  (let ((address (client-address req)))
-    (flet ((refused (response outcome control &rest args)
-             (count-address! address :house-refusals)
-             (note-house-action! req "outcome" outcome)
-             (apply #'refuse req ent response control args)))
-      (cond
-        ;; through a proxy, or nothing here to mint with: no such door.  Logged,
-        ;; not counted: behind a proxy the address is the caller's own claim
-        ((or (proxied-request? req) (not (private-deploys?)) (null (house-token)))
-         (when (private-deploys?)
-           (note-house-action! req "outcome" (if (proxied-request? req) "no door: through a proxy" "no door: no house token")))
+  (let ((address (client-address req))
+        (refusal (and (private-deploys?) (house-door-refusal req))))
+    (cond
+        ;; nothing here to mint with: no such door
+        ((not (private-deploys?))
          (refuse req ent net.aserve:*response-not-found* "Not here."))
-        ((address-over-limit? address :house-refusals)
-         (note-house-action! req "outcome" "refused: over the day's limit")
-         (refuse req ent net.aserve:*response-forbidden* "That is enough from this address for today."))
-        ((not (house-header-request? req))
-         (refused net.aserve:*response-forbidden* "refused: not the house's token" "Not yours."))
+        ;; through a proxy, no house token, a token in the address or not the
+        ;; house's (guards.lisp THE HOUSE'S DOORS): logged, never the token
+        (refusal
+         (note-house-action! req "outcome" (third refusal))
+         (refuse req ent (first refusal) "~a" (second refusal)))
         (t
          (let* ((json (request-json req))
                 (action (and json (gethash "action" json)))
@@ -898,7 +872,7 @@ make, revoke or check a deployment's command-line token, for the house."
                         (logged (if record "made" "made: name reserved"))
                         (respond-json req ent (h "name" name "token" token
                                                  "deployed" (if record t 'yason:false)
-                                                 "reserved" (if record 'yason:false t))))))))))))))))
+                                                 "reserved" (if record 'yason:false t)))))))))))))))
 
 (defvar *private-sweeper* nil "The thread that keeps the private root's books.")
 

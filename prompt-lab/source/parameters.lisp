@@ -534,8 +534,10 @@ here (sweep-unpaid-dues!).")
 
 (defparameter *house-token-file* nil
   "Pathname or nil.  A file whose first line is the token the house's doors
-want (closed.lisp's closed-extend); nil, those doors answer 404.  Private,
-on the host, never in a repository.")
+want (guards.lisp THE HOUSE'S DOORS: closed-extend, house/withdraw,
+house/minimum, house/cli-token), sent in an X-Prompt-Lab-House header
+straight to the room; nil, those doors answer 404.  Private, on the host,
+never in a repository.")
 
 (defparameter *house-base* nil
   "String or nil.  The public address of this lab's host (\"https://...\"), put

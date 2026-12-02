@@ -210,6 +210,37 @@
                                       (and (search "made: name reserved" text) (search "refused: not the house's token" text)
                                            (search "no door: through a proxy" text)
                                            (not (search new text)) (not (search house text)) (not (search wallet text))))))
+                           ;; --- every house door, the lab's and the front's (guards.lisp THE
+                           ;; HOUSE'S DOORS): straight to the room, the token in a header only
+                           (let ((gate-words '("Not here." "Not yours."
+                                               "Send the house's token in an X-Prompt-Lab-House header, never in the address."
+                                               "That is enough from this address for today.")))
+                             (flet ((word (where path query &rest options)
+                                      ;; the door's answer: (status error-text)
+                                      (destructuring-bind (answer status)
+                                          (apply #'ask (h) :to (format nil "~a/~a?~a" where path query) options)
+                                        (list status (and answer (gethash "error" answer))))))
+                               (dolist (spec (list (list "lab" lab "closed-extend" "work=nosuchwork&days=3")
+                                                   (list "lab" lab "house/withdraw" "name=rig-nothing")
+                                                   (list "lab" lab "house/minimum" "name=rig-nothing&cents=0")
+                                                   (list "front" front "house/withdraw" "name=rig-nothing")
+                                                   (list "front" front "house/minimum" "name=rig-nothing&cents=0")
+                                                   (list "front" front "house/cli-token" "name=rig-nothing")))
+                                 (destructuring-bind (side where path query) spec
+                                   (let ((label (format nil "~a ~a" side path))
+                                         (in-address (format nil "~a&token=~a" query house)))
+                                     (check (format nil "house door ~a: straight, the token in a header: let through" label)
+                                            (not (member (second (word where path query)) gate-words :test #'equal)))
+                                     (check (format nil "house door ~a: through a proxy, the token or not: no door" label)
+                                            (and (equal (word where path query :headers '(("X-Forwarded-For" . "203.0.113.9")))
+                                                        '(404 "Not here."))
+                                                 (equal (word where path query :headers '(("Via" . "1.1 proxy")))
+                                                        '(404 "Not here."))))
+                                     (check (format nil "house door ~a: the token in the address is refused" label)
+                                            (and (eql 403 (first (word where path in-address :key nil)))
+                                                 (eql 403 (first (word where path in-address))))))))))
+                           (check "house: a token in the address is never logged"
+                                  (not (search house (%cli-test-file-text log-file))))
                            ;; refusals counted: at the limit, even the house's own token is turned away
                            (setf *max-house-refusals-per-address* (address-count "127.0.0.1" :house-refusals))
                            (check "house: refusals counted, and past the limit refused"
