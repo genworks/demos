@@ -20,6 +20,8 @@
 ;;         Ghostscript, as for the render tool
 ;;   step  the model's solids, on an engine with them (*engine* :solid)
 ;;   iges  the same
+;;   usda  the model as OpenUSD ASCII (.usda) for Omniverse, Blender, and CAD
+;;   usdz  the model as a 64-byte-aligned OpenUSD archive (.usdz) for AR Quick Look
 ;;   stl   the model as one triangle mesh for 3D printing: binary STL in
 ;;         millimeters from any engine whose Gendl has the mesh writer
 ;;         (geom-base's stl-octets, every part with faces, checked as a
@@ -44,7 +46,9 @@
     ("png" "image/png" "png" "PNG picture")
     ("step" "model/step" "stp" "STEP solids")
     ("iges" "model/iges" "igs" "IGES solids")
-    ("stl" "model/stl" "stl" "STL for 3D printing"))
+    ("stl" "model/stl" "stl" "STL for 3D printing")
+    ("usda" "model/vnd.usda" "usda" "OpenUSD (.usda)")
+    ("usdz" "model/vnd.usdz+zip" "usdz" "OpenUSD AR (.usdz)"))
   "Each: the format's name on the address, its content type, the file's
 extension, and the label the page shows.")
 
@@ -82,6 +86,10 @@ lab loads on either."
   "Whether this image writes STL from any mesh, on any engine."
   (and (mesh-stl-function "STL-OCTETS") (mesh-stl-function "STL-REPORT-TEXT") t))
 
+(defun usd-export-available? ()
+  "Whether this image carries Gendl's pure-CL OpenUSD (.usda/.usdz) lens."
+  (and (mesh-stl-function "WRITE-USD") (mesh-stl-function "WRITE-USDZ") t))
+
 (defparameter *stl-units-scale* 1
   "Number. Millimeters a model unit is, for STL: a slicer reads STL in
 millimeters, and the lab's models are drawn in them.")
@@ -108,7 +116,9 @@ aboard."
                             (not (member :genworks-gdl *features*)))
                        (and (string= name "stl")
                             (not (or (solids-available?) (mesh-stl-available?))))
-                       (and (string= name "png") (not (raster-available?))))))
+                       (and (string= name "png") (not (raster-available?)))
+                       (and (member name '("usda" "usdz") :test #'string=)
+                            (not (usd-export-available?))))))
              *download-formats*))
 
 (defun downloads-state ()
@@ -286,6 +296,13 @@ there is nothing to write."
           ;; STL from the mesh, on any engine with the writer
           ((and (string= kind "stl") (mesh-stl-available?))
            (write-stl-download (list model) file))
+          ;; OpenUSD (.usda and 64-byte-aligned .usdz for Omniverse & AR Quick Look)
+          ((and (string= kind "usda") (usd-export-available?))
+           (funcall (mesh-stl-function "WRITE-USD") model file)
+           (values t nil))
+          ((and (string= kind "usdz") (usd-export-available?))
+           (funcall (mesh-stl-function "WRITE-USDZ") model file)
+           (values t nil))
           (t
            (multiple-value-bind (solids left-out) (model-solids model)
              (if (null solids)

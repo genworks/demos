@@ -171,7 +171,7 @@ covers that long), or neither (it covers this visit).  The price is in
 the lab's own unit, under its key (:rivets, :mites: unit-key; an older
 :cents is read the same), and may be computed from the model."
     tolls nil)
-   ("Plist, download format keyword (:pdf :svg :png :step :iges :stl) to
+   ("Plist, download format keyword (:pdf :svg :png :step :iges :stl :usda :usdz) to
 the key of the toll its file-link asks for; a format not named is free."
     file-tolls nil)
    ("List of plists, the files this page offers besides its first object:
