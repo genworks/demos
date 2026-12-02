@@ -413,7 +413,9 @@ private session, into the private deployed root.  Answers {deployment} or
                           (string= "pl-" name :end2 3))
                       (refuse req ent "The name ~a is reserved; choose another." name))
                      ((or (member name (private-feed-names) :test #'string=)
-                          (and existing (not (equal (gethash "author" existing) wallet))))
+                          (and existing (not (equal (gethash "author" existing) wallet)))
+                          ;; a name the house reserved for another author (house/cli-token)
+                          (and (null existing) (name-held-by-other? name wallet)))
                       (refuse req ent "The name ~a is taken; choose another." name))
                      ((and mine (not (equal (gethash "name" mine) name)))
                       (refuse req ent "This session is deployed as ~a: deploy under that name again, or take it down first."
@@ -545,7 +547,9 @@ and its status."
 ;; and do nothing else: it does not unlock the session, read its work, deploy
 ;; another name, take anything down or touch payouts.  The session's sheet
 ;; makes one (vm/cli-token, under the session's own credentials), shows it
-;; once, and may revoke it; taking the deployment down drops it.  Only its
+;; once, and may revoke it; taking the deployment down drops it.  The house
+;; may make one too, for a launch script (house/cli-token, below), also for
+;; a name not deployed yet.  Only its
 ;; SHA-256 is kept here, one line each, in the spool beside the requests
 ;; (*private-spool*/cli-tokens.json), so this room adds no file or directory
 ;; of its own to the host.
@@ -679,7 +683,12 @@ that name, and the deployment still the author's."
       ((not (and entry (equal (gethash "name" entry) name) (equal (gethash "author" entry) wallet)
                  (with-private-house
                    (let ((record (deployment-record name)))
-                     (and record (equal (gethash "author" record) wallet))))))
+                     (if record
+                         (equal (gethash "author" record) wallet)
+                         ;; not deployed yet: the house's token reserved the name
+                         ;; for its author, and this first deploy makes it
+                         ;; (house/cli-token, below)
+                         (null (new-name-refusal name wallet)))))))
        (refuse req ent net.aserve:*response-forbidden*
                "That token is not valid for ~a: it may have been revoked, or the deployment taken down.  Make a new one on the sheet." name))
       (t (note-cli-token-used! (gethash "hash" entry))
@@ -722,6 +731,174 @@ there is none and the author may open one."
                                             :monetize (if (eq (gethash "monetize" answer) t) t :free)
                                             :standing (gethash "standing" answer))
                     (respond-json req ent (h "id" id "url" (private-session-url id) "state" "waiting"))))))))))))
+
+;;
+;; THE HOUSE'S COMMAND-LINE TOKENS.  A launch script the house runs
+;; (prompt-lab/cli/pl-launch) makes the tokens a project's CI deploys with,
+;; with no sheet and no session:
+;;
+;;   POST <prefix>/api/house/cli-token {action, name, author | like, hash}
+;;   with the house's token in X-Prompt-Lab-House (never in the address)
+;;
+;;   make    a token for deployment NAME, in place of any its author had,
+;;           answered once and kept here only as its hash.  NAME's author is
+;;           its record's when it is deployed; when it is not, AUTHOR (an
+;;           author key) or the author of deployment LIKE, and the token then
+;;           RESERVES the name for that author: nobody else may deploy it,
+;;           and the author's first deploy with the token makes it, through
+;;           the session doors as every deploy does (the standing, the terms,
+;;           the fee).  Revoking the token frees the name again.
+;;   revoke  every token for NAME, and a reservation with them.
+;;   check   whether HASH (a token's SHA-256, never the token) is NAME's.
+;;
+;; The door answers only a request made straight to this room.  The public
+;; reaches the front through the ship's proxy, and so does a session's
+;; machine; a proxy adds a forwarding header, and a request carrying one is
+;; answered as if the door were not here.  Refusals are counted by address
+;; (*max-house-refusals-per-address*), and every request is logged, without a
+;; token or an author key, in <spool>/house-actions.jsonl.
+;;
+
+(defparameter *proxy-headers*
+  '(:x-forwarded-for :forwarded :x-real-ip :cf-connecting-ip :via :x-forwarded-host)
+  "Headers a proxy adds on the way.  A house door that answers only requests
+made straight to its room refuses any request carrying one.")
+
+(defun proxied-request? (req)
+  "True when REQ came through a proxy (it carries a forwarding header)."
+  (and (find-if #'(lambda (header)
+                    (let ((value (net.aserve:header-slot-value req header)))
+                      (and (stringp value) (plusp (length value)))))
+                *proxy-headers*)
+       t))
+
+(defun house-header-request? (req)
+  "True when REQ carries the house's token in its X-Prompt-Lab-House header
+(never token= in the address, which request logs keep)."
+  (let ((token (house-token))
+        (given (net.aserve:header-slot-value req :x-prompt-lab-house)))
+    (and token (stringp given) (string= given token))))
+
+(defun author-key? (key)
+  (and (stringp key) (<= 16 (length key) 64) (every #'(lambda (c) (digit-char-p c 16)) key)))
+
+(defun key-fingerprint (key)
+  "Sixteen hex digits standing for KEY in a log, or \"\"."
+  (if (stringp key) (subseq (watch-sha256-hex key) 0 16) ""))
+
+(defun cli-token-holders (name)
+  "The authors a command-line token for deployment NAME is kept for."
+  (remove-duplicates (loop for e in (cli-tokens)
+                           when (equal (gethash "name" e) name) collect (gethash "author" e))
+                     :test #'equal))
+
+(defun name-held-by-other? (name author)
+  "True when a token for NAME is kept for an author other than AUTHOR: the
+name is that author's until the token is revoked."
+  (and (find-if-not #'(lambda (holder) (equal holder author)) (cli-token-holders name)) t))
+
+(defun new-name-refusal (name author)
+  "Why NAME cannot become a new deployment of AUTHOR's at this front, or nil
+when it can."
+  (cond ((not (deployment-name? name))
+         "A deployment's name is 3 to 40 lower-case letters, digits and hyphens, a letter first.")
+        ((or (member name *reserved-deployment-names* :test #'string=) (string= "pl-" name :end2 3))
+         (format nil "The name ~a is reserved." name))
+        ((or (member name (private-feed-names) :test #'string=) (name-held-by-other? name author))
+         (format nil "The name ~a is taken." name))))
+
+(defun note-house-action! (req &rest fields)
+  "One line in <spool>/house-actions.jsonl: when, from where, and FIELDS."
+  (ignore-errors
+   (let ((file (format nil "~a/house-actions.jsonl" (string-right-trim "/" *private-spool*)))
+         (line (apply #'h "time" (get-universal-time) "address" (client-address req) fields)))
+     (format t "~&[prompt-lab] house door: ~{~a ~s~^, ~}~%" fields)
+     (bt:with-lock-held (*cli-tokens-lock*)
+       (with-open-file (out file :direction :output :if-exists :append :if-does-not-exist :create
+                                 :external-format :utf-8)
+         (write-string (encode line) out)
+         (terpri out))))))
+
+(defun private-house-cli-token-door (req ent)
+  "POST <prefix>/api/house/cli-token (see THE HOUSE'S COMMAND-LINE TOKENS):
+make, revoke or check a deployment's command-line token, for the house."
+  (let ((address (client-address req)))
+    (flet ((refused (response outcome control &rest args)
+             (count-address! address :house-refusals)
+             (note-house-action! req "outcome" outcome)
+             (apply #'refuse req ent response control args)))
+      (cond
+        ;; through a proxy, or nothing here to mint with: no such door.  Logged,
+        ;; not counted: behind a proxy the address is the caller's own claim
+        ((or (proxied-request? req) (not (private-deploys?)) (null (house-token)))
+         (when (private-deploys?)
+           (note-house-action! req "outcome" (if (proxied-request? req) "no door: through a proxy" "no door: no house token")))
+         (refuse req ent net.aserve:*response-not-found* "Not here."))
+        ((address-over-limit? address :house-refusals)
+         (note-house-action! req "outcome" "refused: over the day's limit")
+         (refuse req ent net.aserve:*response-forbidden* "That is enough from this address for today."))
+        ((not (house-header-request? req))
+         (refused net.aserve:*response-forbidden* "refused: not the house's token" "Not yours."))
+        (t
+         (let* ((json (request-json req))
+                (action (and json (gethash "action" json)))
+                (name (let ((name (and json (gethash "name" json))))
+                        (and (stringp name) (string-downcase (string-trim " " name)))))
+                (like (let ((like (and json (gethash "like" json)))) (and (stringp like) like)))
+                (given (let ((author (and json (gethash "author" json)))) (and (stringp author) author))))
+           (with-private-house
+             (bt:with-lock-held (*deploy-lock*)
+               (let* ((record (and (deployment-name? name) (deployment-record name)))
+                      (liked (and like (deployment-name? like) (deployment-record like)))
+                      (author (cond (record (gethash "author" record))
+                                    ((author-key? given) given)
+                                    (liked (gethash "author" liked)))))
+                 (labels ((logged (outcome)
+                            (note-house-action! req "action" (or action "") "name" (or name "") "like" (or like "")
+                                                "author" (key-fingerprint author) "outcome" outcome))
+                          (turned (response outcome control &rest args)
+                            (count-address! address :house-refusals)
+                            (logged outcome)
+                            (apply #'refuse req ent response control args)))
+                   (cond
+                     ((not (member action '("make" "revoke" "check") :test #'equal))
+                      (turned net.aserve:*response-bad-request* "refused: no action" "Say make, revoke or check."))
+                     ((not (deployment-name? name))
+                      (turned net.aserve:*response-bad-request* "refused: no name"
+                               "Name the deployment: 3 to 40 lower-case letters, digits and hyphens, a letter first."))
+                     ((equal action "check")
+                      (let* ((hash (and json (gethash "hash" json)))
+                             (entry (and (stringp hash)
+                                         (find hash (cli-tokens) :key #'(lambda (e) (gethash "hash" e)) :test #'equal)))
+                             (valid? (and entry (equal (gethash "name" entry) name))))
+                        (logged (if valid? "checked: valid" "checked: not valid"))
+                        (respond-json req ent (h "name" name "valid" (if valid? t 'yason:false)
+                                                 "deployed" (if record t 'yason:false)))))
+                     ((equal action "revoke")
+                      (drop-cli-tokens! name)
+                      (logged "revoked")
+                      (respond-json req ent (h "name" name "revoked" t)))
+                     ;; make
+                     ((and record (author-key? given) (not (equal given author)))
+                      (turned net.aserve:*response-forbidden* "refused: another author's"
+                               "~a is deployed, and not by that author." name))
+                     ((and record like (not (and liked (equal (gethash "author" liked) author))))
+                      (turned net.aserve:*response-forbidden* "refused: another author's"
+                               "~a is deployed, and not by the author of ~a." name like))
+                     ((and (null record) like (null liked) (not (author-key? given)))
+                      (turned net.aserve:*response-not-found* "refused: no such like"
+                               "There is no deployment ~a here to take its author from." like))
+                     ((null author)
+                      (turned net.aserve:*response-bad-request* "refused: no author"
+                               "~a is not deployed yet: say whose it is to be (author, or like: a deployment of theirs)." name))
+                     ((and (null record) (new-name-refusal name author))
+                      (turned net.aserve:*response-forbidden* "refused: name" "~a" (new-name-refusal name author)))
+                     (t
+                      (let ((token (make-cli-token! name author)))
+                        (logged (if record "made" "made: name reserved"))
+                        (respond-json req ent (h "name" name "token" token
+                                                 "deployed" (if record t 'yason:false)
+                                                 "reserved" (if record 'yason:false t))))))))))))))))
 
 (defvar *private-sweeper* nil "The thread that keeps the private root's books.")
 
@@ -890,6 +1067,10 @@ given, for that host alone).  Needs *private-spool* and the gate (*messages-url*
     (net.aserve:publish :path (format nil "~a/api/house/withdraw" *private-prefix*) :server server :host host
                         :function #'(lambda (req ent) (with-private-house (house-withdraw-door req ent))))
     (net.aserve:publish :path (format nil "~a/api/house/minimum" *private-prefix*) :server server :host host
-                        :function #'(lambda (req ent) (with-private-house (house-minimum-door req ent)))))
+                        :function #'(lambda (req ent) (with-private-house (house-minimum-door req ent))))
+    ;; the house's command-line tokens, for a launch script: answered only to a
+    ;; request made straight to this room, never through a proxy (below)
+    (net.aserve:publish :path (format nil "~a/api/house/cli-token" *private-prefix*) :server server
+                        :function #'private-house-cli-token-door))
   (when *private-deployed-root* (start-private-sweeper!))
   *private-prefix*)

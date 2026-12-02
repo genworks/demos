@@ -76,7 +76,8 @@ one allocation."
     (:automated *max-automated-prompts-per-address*)
     (:authors *max-authors-per-address*)
     (:private-opens *max-private-opens-per-address*)
-    (:cli-refusals *max-cli-refusals-per-address*)))
+    (:cli-refusals *max-cli-refusals-per-address*)
+    (:house-refusals *max-house-refusals-per-address*)))
 
 (defun address-record (key)
   "Today's record for KEY (fresh when there is none or it is yesterday's)."

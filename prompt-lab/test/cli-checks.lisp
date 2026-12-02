@@ -15,11 +15,11 @@
 
 (in-package :prompt-lab)
 
-(defun %cli-test-ask (method url &key bearer json)
+(defun %cli-test-ask (method url &key bearer json headers)
   "Values: the answer's JSON (a hash table, or nil) and its status."
   (multiple-value-bind (body status)
       (net.aserve.client:do-http-request url :method method
-        :headers (and bearer (list (cons "Authorization" (format nil "Bearer ~a" bearer))))
+        :headers (append (and bearer (list (cons "Authorization" (format nil "Bearer ~a" bearer)))) headers)
         :content (and json (encode json)) :content-type (and json "application/json"))
     (values (ignore-errors (yason:parse body)) status)))
 
@@ -107,7 +107,12 @@
               (flet ((check-door (cli-token name)
                        (nth-value 1 (%cli-test-ask :post (format nil "~a/vm/cli-check" front)
                                                    :json (h "id" id "token" vm-token "cli_token" cli-token "name" name)))))
-                (check "check: no such deployment is refused" (eql 403 (check-door token "rig-cli")))
+                ;; not deployed yet: the token holds the name for its author,
+                ;; and the first deploy makes the deployment
+                (check "check: a name not deployed yet passes for the token's author" (eql 200 (check-door token "rig-cli")))
+                (make-cli-token! "rig-cli" other)
+                (check "check: ... not while another author holds a token for it" (eql 403 (check-door token "rig-cli")))
+                (drop-cli-tokens! "rig-cli" other)
                 ;; the deployment, the author's, in the private root
                 (with-private-house
                   (let ((file (merge-pathnames "deployment.json" (deployment-directory "rig-cli"))))
@@ -132,7 +137,86 @@
                                                                 :json (h "id" id "token" vm-token "name" "rig-two" "action" "revoke")))))
                     (%cli-test-ask :post (format nil "~a/vm/cli-token" front)
                                    :json (h "id" id "token" vm-token "name" "rig-cli" "action" "revoke"))
-                    (check "revoke: the token no longer passes" (eql 403 (check-door made "rig-cli"))))))
+                    (check "revoke: the token no longer passes" (eql 403 (check-door made "rig-cli")))))
+                ;; --- the house's door (private.lisp THE HOUSE'S COMMAND-LINE TOKENS):
+                ;; its globals are set here, since the doors run in the server's threads
+                (let* ((house (new-owner-key))
+                       (house-file (format nil "~ahouse-token" dir))
+                       (url (format nil "~a/house/cli-token" front))
+                       (old-file *house-token-file*)
+                       (old-limit *max-house-refusals-per-address*)
+                       (log-file (format nil "~ahouse-actions.jsonl" spool)))
+                  (labels ((ask (json &key (key house) headers (to url))
+                             (multiple-value-list
+                              (%cli-test-ask :post to :json json
+                                             :headers (append (and key (list (cons "X-Prompt-Lab-House" key))) headers))))
+                           (status (json &rest options) (second (apply #'ask json options)))
+                           (made (json) (let ((answer (first (ask json)))) (and answer (gethash "token" answer)))))
+                    (unwind-protect
+                         (progn
+                           (setf *house-token-file* nil *max-house-refusals-per-address* nil)
+                           (check "house: with no house token here, no door: 404"
+                                  (eql 404 (status (h "action" "check" "name" "rig-cli"))))
+                           (with-open-file (out house-file :direction :output :if-exists :supersede)
+                             (write-line house out))
+                           (setf *house-token-file* house-file)
+                           (check "house: no token is refused 403" (eql 403 (status (h "action" "check" "name" "rig-cli") :key nil)))
+                           (check "house: a wrong token is refused 403"
+                                  (eql 403 (status (h "action" "check" "name" "rig-cli") :key (new-owner-key))))
+                           (check "house: the token in the address is not taken"
+                                  (eql 403 (status (h "action" "check" "name" "rig-cli") :key nil
+                                                   :to (format nil "~a?token=~a" url house))))
+                           (check "house: through a proxy there is no door, the token or not"
+                                  (and (eql 404 (status (h "action" "check" "name" "rig-cli")
+                                                        :headers '(("X-Forwarded-For" . "203.0.113.9"))))
+                                       (eql 404 (status (h "action" "check" "name" "rig-cli")
+                                                        :headers '(("CF-Connecting-IP" . "203.0.113.9"))))))
+                           (check "house: no action, 400" (eql 400 (status (h "name" "rig-cli"))))
+                           (check "house: a name that is no name, 400" (eql 400 (status (h "action" "make" "name" "Rig CLI"))))
+                           ;; a deployed name: rig-cli, the wallet's
+                           (let ((one (made (h "action" "make" "name" "rig-cli"))))
+                             (check "house make: a deployed name's token, for its record's author"
+                                    (and (stringp one) (equal (gethash "author" (cli-token-entry one)) wallet)))
+                             (check "house make: ... which the session's check passes" (eql 200 (check-door one "rig-cli")))
+                             (check "house check: valid by its hash"
+                                    (eq t (gethash "valid" (first (ask (h "action" "check" "name" "rig-cli" "hash" (cli-token-hash one)))))))
+                             (check "house check: not valid for another name"
+                                    (null (gethash "valid" (first (ask (h "action" "check" "name" "rig-two" "hash" (cli-token-hash one)))))))
+                             (let ((two (made (h "action" "make" "name" "rig-cli" "like" "rig-cli"))))
+                               (check "house make: again (a rotation) replaces it"
+                                      (and (stringp two) (null (cli-token-entry one)) (cli-token-entry two)))))
+                           (check "house make: a deployed name for another author, 403"
+                                  (eql 403 (status (h "action" "make" "name" "rig-cli" "author" other))))
+                           ;; a name not deployed yet
+                           (check "house make: a new name with no author, 400" (eql 400 (status (h "action" "make" "name" "rig-new"))))
+                           (check "house make: like a deployment not here, 404"
+                                  (eql 404 (status (h "action" "make" "name" "rig-new" "like" "rig-none"))))
+                           (check "house make: a reserved name, 403"
+                                  (and (eql 403 (status (h "action" "make" "name" "lab" "author" wallet)))
+                                       (eql 403 (status (h "action" "make" "name" "pl-rig" "author" wallet)))))
+                           (let ((new (made (h "action" "make" "name" "rig-new" "like" "rig-cli"))))
+                             (check "house make: a new name like a deployment, for its author"
+                                    (and (stringp new) (equal (gethash "author" (cli-token-entry new)) wallet)))
+                             (check "house make: ... the session's check passes it" (eql 200 (check-door new "rig-new")))
+                             (check "house make: ... and the name is held from another author"
+                                    (and (name-held-by-other? "rig-new" other)
+                                         (eql 403 (status (h "action" "make" "name" "rig-new" "author" other)))))
+                             (check "house revoke: the token goes, and the hold with it"
+                                    (and (eql 200 (status (h "action" "revoke" "name" "rig-new")))
+                                         (eql 403 (check-door new "rig-new"))
+                                         (not (name-held-by-other? "rig-new" other))))
+                             (check "house: every request logged, never a token or an author key"
+                                    (let ((text (%cli-test-file-text log-file)))
+                                      (and (search "made: name reserved" text) (search "refused: not the house's token" text)
+                                           (search "no door: through a proxy" text)
+                                           (not (search new text)) (not (search house text)) (not (search wallet text))))))
+                           ;; refusals counted: at the limit, even the house's own token is turned away
+                           (setf *max-house-refusals-per-address* (address-count "127.0.0.1" :house-refusals))
+                           (check "house: refusals counted, and past the limit refused"
+                                  (and (plusp *max-house-refusals-per-address*)
+                                       (eql 403 (status (h "action" "check" "name" "rig-cli"))))))
+                      (setf *house-token-file* old-file *max-house-refusals-per-address* old-limit)
+                      (bt:with-lock-held (*address-lock*) (remhash (address-key "127.0.0.1") *address-counts*))))))
               (check "the lab's own command-line door, where it deploys nothing: 404"
                      (eql 404 (nth-value 1 (%cli-test-ask :post (format nil "~a/cli/deploy" lab) :bearer token
                                                           :json (h "name" "rig-cli" "source" "(define-object app ())")))))))))

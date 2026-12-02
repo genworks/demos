@@ -563,6 +563,12 @@ front (private.lisp) in a UTC day.")
 front (private.lisp) in a UTC day; past it, every token from there is
 refused until the next day.")
 
+(defparameter *max-house-refusals-per-address* 10
+  "Integer.  Refusals an address may have at the front's house doors that
+mint command-line tokens (private.lisp, house/cli-token) in a UTC day; past
+it, every request from there is refused until the next day, the house's
+token or not.")
+
 (defparameter *deployed-root*
   (namestring (merge-pathnames "prompt-lab-deployed/"
                                (uiop:pathname-parent-directory-pathname (pathname *workspace-root*))))
