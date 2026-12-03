@@ -7,22 +7,27 @@
 ;;;; License, or (at your option) any later version.  Distributed WITHOUT
 ;;;; ANY WARRANTY; see <https://www.gnu.org/licenses/agpl-3.0.html>.
 
-;;;; Publish routes, standalone make-gdl-app server entry point, and
-;;;; automated HTTP self-test for the nine interactive showcase demos.
+;;;; Publish routes (GWL publish-gwl-app over viewport-html-div), standalone
+;;;; make-gdl-app server entry point, and automated self-test for the nine
+;;;; interactive showcase demos.
 
 (in-package :showcase-demos)
 
+(defparameter *demos-dir*
+  (let ((base (glisp:source-pathname)))
+    (make-pathname :name nil :type nil
+                   :directory (butlast (pathname-directory base) 2)
+                   :defaults base))
+  "Root directory of the demos repository, used to serve /demo/css/.")
+
 (defun publish-one-showcase-demo! (demo &key server host)
-  "Publish the page, live build API, and STL/OpenUSD exports for DEMO."
+  "Publish the GWL session app and STL/OpenUSD exports for DEMO."
   (let ((slug (getf demo :slug)))
-    (net.aserve:publish
-     :path (format nil "/demo/~a" slug)
-     :server server :host host
-     :function (lambda (req ent) (handle-showcase-page demo req ent)))
-    (net.aserve:publish
-     :path (format nil "/demo/~a/api/build" slug)
-     :server server :host host
-     :function (lambda (req ent) (handle-showcase-build demo req ent)))
+    (demos-common:register-portal-demo! slug (getf demo :title))
+    (gwl:publish-gwl-app
+     (format nil "/demo/~a" slug) 'showcase-ui
+     :make-object-args (list :demo-slug slug)
+     :server server :host host)
     (net.aserve:publish
      :path (format nil "/demo/~a/export.stl" slug)
      :server server :host host
@@ -39,6 +44,11 @@
 (defun publish-showcase-demos! (&key host)
   "Publish all nine flagship interactive showcase demos under /demo/<slug>."
   (gwl:with-all-servers (server)
+    (let ((css-dir (merge-pathnames "css/" *demos-dir*)))
+      (when (probe-file (merge-pathnames "demos-style.css" css-dir))
+        (net.aserve:publish-directory
+         :prefix "/demo/css/" :server server :host host
+         :destination (namestring css-dir))))
     (dolist (demo *showcase-demos*)
       (publish-one-showcase-demo! demo :server server :host host)))
   (mapcar (lambda (d) (format nil "/demo/~a" (getf d :slug))) *showcase-demos*))
@@ -79,10 +89,22 @@ nine interactive showcase demos."
        (ash (aref octets 82) 16)
        (ash (aref octets 83) 24))))
 
+(defun http-get-following-redirect (url port)
+  "Fetch URL (following one relative Location redirect on local PORT)."
+  (multiple-value-bind (body status headers)
+      (net.aserve.client:do-http-request url :method :get :timeout 30)
+    (let ((loc (cdr (assoc :location headers))))
+      (if (and (member status '(301 302 303 307)) loc)
+          (let ((next-url (if (and (plusp (length loc)) (char= (char loc 0) #\/))
+                              (format nil "http://127.0.0.1:~d~a" port loc)
+                              loc)))
+            (net.aserve.client:do-http-request next-url :method :get :timeout 30))
+          (values body status headers)))))
+
 (defun run-showcase-self-test (&key port slugs (check-stl? t) (check-usd? nil))
-  "Verify showcase routes return HTTP 200, respond to a live parameter update
-with valid X3D + readouts, and stream valid binary STL (and USDA when
-CHECK-USD? is true and OpenUSD is present)."
+  "Verify showcase routes render through GWL viewport-html-div, preserve
+:x3d-pose across parameter updates, return HTTP 200 after redirect, and
+stream valid binary STL (and USDA when CHECK-USD? is true and OpenUSD is present)."
   (let ((p (or port (active-http-port)))
         (demos (if slugs
                    (remove-if-not (lambda (d) (member (getf d :slug) slugs :test #'string=))
@@ -94,41 +116,44 @@ CHECK-USD? is true and OpenUSD is present)."
       (let* ((slug (getf demo :slug))
              (base (format nil "http://127.0.0.1:~d/demo/~a" p slug))
              (first-param (first (getf demo :params)))
-             (pkey (getf first-param :key))
              (pval (let ((def (getf first-param :default))
                          (hi (getf first-param :max))
                          (step (or (getf first-param :step) 1)))
                      (if (< (+ def step) hi) (+ def step) (- def step)))))
         (handler-case
             (progn
-              ;; 1. Page GET 200
+              ;; 1. Verify viewport-html-div + X_ITE Remembered-View protocol on live UI object
+              (let* ((ui (make-object 'showcase-ui :demo-slug slug))
+                     (vp (the-object ui viewport-area)))
+                (unless (typep vp 'gwl:viewport-html-div)
+                  (error "viewport-area is not a gwl:viewport-html-div"))
+                (unless (eql (the-object vp image-format) :x-ite)
+                  (error "viewport-area image-format is ~s, expected :x-ite" (the-object vp image-format)))
+                (let ((sheet (the-object ui main-sheet)))
+                  (unless (and (search "GWL_XITE" sheet)
+                               (search "data-gwl-x-ite-mount" sheet)
+                               (search "&lt;X3D " sheet))
+                    (error "main-sheet missing X_ITE mount or helper for ~a" slug)))
+                ;; Simulate navigated pose and update first parameter
+                (the-object vp (set-slot! :x3d-pose
+                                          (list :position '(120.0 230.0 340.0)
+                                                :orientation '(0.1 0.9 0.2 -1.0)
+                                                :center-of-rotation '(0.0 15.0 0.0)
+                                                :field-of-view 0.785398
+                                                :view-key :hero)))
+                (the-object ui (control-for-spec first-param) (set-slot! :value pval))
+                (unless (and (the-object ui readouts)
+                             (the-object vp renderer user-view?)
+                             (search "-view-user" (the-object vp renderer scene-document)))
+                  (error "viewport-html-div lost remembered viewpoint on parameter update")))
+              ;; 2. Live HTTP GET (redirect to /sessions/...)
               (multiple-value-bind (body status)
-                  (net.aserve.client:do-http-request base :method :get :timeout 30)
+                  (http-get-following-redirect base p)
                 (unless (and (eql status 200)
-                             (search "<x3d-canvas" body)
-                             (search "<X3D " body)
+                             (search "data-gwl-x-ite-mount" body)
+                             (search "GWL_XITE" body)
                              (search "</html>" body :test #'char-equal))
                   (error "page GET failed (status ~a, len ~a)" status (length body))))
-              ;; 2. Live parametric build POST 200
-              (let* ((payload-ht (make-hash-table :test #'equal))
-                     (params-ht (make-hash-table :test #'equal)))
-                (setf (gethash pkey params-ht) pval
-                      (gethash "params" payload-ht) params-ht
-                      (gethash "theme" payload-ht) "dark")
-                (multiple-value-bind (body status)
-                    (net.aserve.client:do-http-request
-                        (format nil "~a/api/build" base)
-                      :method :post :timeout 30
-                      :content-type "application/json"
-                      :content (with-output-to-string (s) (yason:encode payload-ht s)))
-                  (unless (eql status 200)
-                    (error "api/build status ~a" status))
-                  (let ((parsed (yason:parse body)))
-                    (unless (and (hash-table-p parsed)
-                                 (gethash "ok" parsed)
-                                 (search "<X3D " (or (gethash "x3d" parsed) ""))
-                                 (plusp (length (or (gethash "readouts" parsed) nil))))
-                      (error "api/build invalid response for ~a" slug)))))
               ;; 3. Binary STL export
               (let ((tris 0))
                 (when (and check-stl? (stl-export-available?))

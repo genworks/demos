@@ -12,6 +12,7 @@
   (:export #:*showcase-demos*
            #:find-showcase-demo
            #:build-showcase-model
+           #:showcase-ui
            #:model-x3d-document
            #:publish-showcase-demos!
            #:start-showcase-server

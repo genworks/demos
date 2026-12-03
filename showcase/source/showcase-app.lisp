@@ -577,853 +577,277 @@ lighting, hero + orthographic viewpoints, and a dark or light backdrop."
 ;;; Interactive Studio CSS & Client Script
 ;;; ------------------------------------------------------------------
 
-(defparameter *showcase-css*
-  ":root {
-  --bg: #070b14;
-  --surface: #0f172a;
-  --surface-2: #162036;
-  --rule: rgba(148, 163, 184, 0.22);
-  --rule-soft: rgba(148, 163, 184, 0.13);
-  --ink: #f8fafc;
-  --ink-muted: #94a3b8;
-  --ink-dim: #64748b;
-  --accent: #6366f1;
-  --accent-hi: #818cf8;
-  --accent-bg: #4f46e5;
-  --emerald: #34d399;
-}
-*, *::before, *::after { box-sizing: border-box; }
-html, body {
-  margin: 0; padding: 0;
-  background: var(--bg); color: var(--ink);
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
-}
-a { color: var(--accent-hi); text-decoration: none; }
-a:hover { text-decoration: underline; }
-
-.sc-topbar {
-  position: sticky; top: 0; z-index: 30;
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 0.75rem 1.25rem;
-  padding: 0.8rem 1.25rem;
-  background: rgba(11, 17, 32, 0.92);
-  backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--rule);
-}
-.sc-topbar-left { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; min-width: 0; }
-.sc-back {
-  display: inline-flex; align-items: center; gap: 0.35rem;
-  padding: 0.36rem 0.72rem; border-radius: 0.5rem;
-  border: 1px solid var(--rule); background: var(--surface);
-  color: var(--ink); font-size: 0.82rem; font-weight: 600;
-  transition: border-color 0.15s, background-color 0.15s;
-}
-.sc-back:hover { border-color: var(--accent-hi); background: var(--surface-2); text-decoration: none; }
-.sc-badge {
-  display: inline-flex; align-items: center;
-  padding: 0.2rem 0.62rem; border-radius: 9999px;
-  font-size: 0.7rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
-  color: #c7d2fe; background: rgba(99, 102, 241, 0.18); border: 1px solid rgba(129, 140, 248, 0.32);
-}
-.sc-title { margin: 0; font-size: 1.08rem; font-weight: 700; letter-spacing: -0.01em; color: var(--ink); }
-
-.sc-topbar-right { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
-.sc-switcher {
-  max-width: 240px; padding: 0.38rem 0.65rem; border-radius: 0.5rem;
-  border: 1px solid var(--rule); background: var(--surface); color: var(--ink);
-  font-size: 0.82rem; font-weight: 500; cursor: pointer;
-}
-.sc-status {
-  display: inline-flex; align-items: center; gap: 0.4rem;
-  padding: 0.3rem 0.68rem; border-radius: 9999px;
-  border: 1px solid rgba(52, 211, 153, 0.32); background: rgba(16, 185, 129, 0.12);
-  color: #a7f3d0; font-size: 0.75rem; font-weight: 600; font-variant-numeric: tabular-nums;
-}
-.sc-status-dot { width: 7px; height: 7px; border-radius: 9999px; background: var(--emerald); }
-.sc-status.is-busy { border-color: rgba(129, 140, 248, 0.45); background: rgba(99, 102, 241, 0.18); color: #e0e7ff; }
-.sc-status.is-busy .sc-status-dot { background: var(--accent-hi); }
-
-.sc-shell { max-width: 1480px; margin: 0 auto; padding: 1.1rem 1.25rem 2rem; }
-.sc-subtitle { margin: 0 0 1rem; max-width: 68rem; font-size: 0.92rem; line-height: 1.55; color: var(--ink-muted); }
-
-.sc-workspace {
-  display: grid; grid-template-columns: minmax(0, 1fr) 360px;
-  gap: 1.15rem; align-items: start;
-}
-@media (max-width: 980px) {
-  .sc-workspace { grid-template-columns: minmax(0, 1fr); }
-}
-
-.sc-panel {
-  border-radius: 0.9rem; border: 1px solid var(--rule);
-  background: var(--surface); overflow: hidden;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
-}
-.sc-tabs {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 0.5rem; padding: 0.55rem 0.85rem;
-  background: #0b1120; border-bottom: 1px solid var(--rule-soft);
-}
-.sc-tab-group { display: inline-flex; gap: 0.35rem; }
-.sc-tab {
-  padding: 0.42rem 0.85rem; border-radius: 0.48rem;
-  border: 1px solid transparent; background: transparent;
-  color: var(--ink-muted); font-size: 0.82rem; font-weight: 600; cursor: pointer;
-  transition: background-color 0.15s, color 0.15s, border-color 0.15s;
-}
-.sc-tab:hover { color: var(--ink); background: rgba(148, 163, 184, 0.1); }
-.sc-tab[aria-selected='true'] {
-  color: #ffffff; background: var(--accent-bg); border-color: var(--accent-hi);
-}
-
-.sc-stage-wrap { position: relative; width: 100%; height: 540px; background: #0b1120; }
-@media (max-width: 640px) {
-  .sc-stage-wrap { height: 360px; }
-}
-.sc-stage-wrap[data-studio='light'] { background: #eef3f9; }
-x3d-canvas#showcase-x3d { width: 100%; height: 100%; display: block; outline: none; }
-
-.sc-view-bar {
-  position: absolute; top: 0.7rem; left: 0.7rem; right: 0.7rem; z-index: 10;
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 0.45rem; pointer-events: none;
-}
-.sc-btn-group {
-  display: inline-flex; flex-wrap: wrap; overflow: hidden;
-  border-radius: 0.5rem; border: 1px solid rgba(148, 163, 184, 0.28);
-  background: rgba(11, 17, 32, 0.82); backdrop-filter: blur(8px);
-  pointer-events: auto;
-}
-.sc-view-btn {
-  padding: 0.34rem 0.64rem; border: 0; border-right: 1px solid rgba(148, 163, 184, 0.18);
-  background: transparent; color: #e2e8f0; font-size: 0.74rem; font-weight: 600; cursor: pointer;
-}
-.sc-view-btn:last-child { border-right: 0; }
-.sc-view-btn:hover { background: rgba(99, 102, 241, 0.32); color: #fff; }
-.sc-view-btn.is-active { background: var(--accent-bg); color: #fff; }
-
-.sc-orbit-hint {
-  position: absolute; bottom: 0.65rem; left: 0.75rem; z-index: 10; pointer-events: none;
-  padding: 0.24rem 0.62rem; border-radius: 9999px;
-  background: rgba(11, 17, 32, 0.72); border: 1px solid rgba(148, 163, 184, 0.22);
-  color: #cbd5e1; font-size: 0.72rem;
-}
-.sc-busy-pill {
-  position: absolute; bottom: 0.65rem; right: 0.75rem; z-index: 12; pointer-events: none;
-  padding: 0.28rem 0.78rem; border-radius: 9999px;
-  background: var(--accent-bg); color: #fff; font-size: 0.76rem; font-weight: 600;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
-  opacity: 0; transform: translateY(4px); transition: opacity 0.15s, transform 0.15s;
-}
-.sc-busy-pill.is-visible { opacity: 1; transform: translateY(0); }
-
-.sc-source-panel[hidden], .sc-viewport-panel[hidden] { display: none !important; }
-.sc-source-head {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 0.6rem; padding: 0.75rem 1rem;
-  background: #0f172a; border-bottom: 1px solid var(--rule-soft);
-}
-.sc-source-meta { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.78rem; color: var(--ink-muted); }
-.sc-source-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
-.sc-soon-pill {
-  display: inline-flex; align-items: center; padding: 0.24rem 0.66rem; border-radius: 9999px;
-  background: rgba(99, 102, 241, 0.14); border: 1px solid rgba(129, 140, 248, 0.28);
-  color: #c7d2fe; font-size: 0.73rem; font-weight: 600;
-}
-.sc-copy-btn {
-  padding: 0.38rem 0.8rem; border-radius: 0.45rem;
-  border: 1px solid var(--accent-hi); background: var(--accent-bg); color: #fff;
-  font-size: 0.78rem; font-weight: 600; cursor: pointer;
-}
-.sc-copy-btn:hover { background: #4338ca; }
-.sc-source-pre {
-  margin: 0; padding: 1rem 1.15rem; max-height: 500px; overflow: auto;
-  background: #070b14; color: #dbeafe;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.8rem; line-height: 1.56; tab-size: 2; white-space: pre;
-}
-
-.sc-readouts-wrap { margin-top: 1.1rem; }
-.sc-section-label {
-  margin: 0 0 0.6rem; font-size: 0.74rem; font-weight: 700;
-  letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-muted);
-}
-.sc-readouts-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 0.7rem;
-}
-.sc-metric {
-  padding: 0.78rem 0.9rem; border-radius: 0.75rem;
-  border: 1px solid var(--rule); background: var(--surface);
-  transition: border-color 0.25s;
-}
-.sc-metric.is-flash { border-color: var(--accent-hi); }
-.sc-metric-label { font-size: 0.73rem; color: var(--ink-muted); line-height: 1.3; }
-.sc-metric-val {
-  margin-top: 0.28rem; font-size: 1.18rem; font-weight: 700; color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-.sc-metric-unit { margin-left: 0.24rem; font-size: 0.78rem; font-weight: 500; color: var(--ink-muted); }
-
-.sc-side { display: flex; flex-direction: column; gap: 1rem; }
-.sc-card-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
-  padding: 0.8rem 1rem; background: #0b1120; border-bottom: 1px solid var(--rule-soft);
-}
-.sc-card-title { margin: 0; font-size: 0.92rem; font-weight: 700; color: var(--ink); }
-.sc-reset-btn {
-  padding: 0.26rem 0.62rem; border-radius: 0.42rem;
-  border: 1px solid var(--rule); background: var(--surface); color: var(--ink-muted);
-  font-size: 0.74rem; font-weight: 600; cursor: pointer;
-}
-.sc-reset-btn:hover { color: var(--ink); border-color: var(--accent-hi); }
-.sc-controls-body { padding: 0.95rem 1rem; display: flex; flex-direction: column; gap: 0.92rem; }
-.sc-ctrl-row { display: flex; flex-direction: column; gap: 0.34rem; }
-.sc-ctrl-top { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
-.sc-ctrl-label { font-size: 0.82rem; font-weight: 600; color: #e2e8f0; }
-.sc-ctrl-val {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.8rem; font-weight: 700; color: #c7d2fe; font-variant-numeric: tabular-nums;
-}
-.sc-range {
-  width: 100%; height: 6px; margin: 0.1rem 0; accent-color: #6366f1; cursor: pointer;
-}
-.sc-select {
-  width: 100%; padding: 0.42rem 0.62rem; border-radius: 0.45rem;
-  border: 1px solid var(--rule); background: #0b1120; color: var(--ink);
-  font-size: 0.84rem; cursor: pointer;
-}
-.sc-ctrl-bounds {
-  display: flex; justify-content: space-between; font-size: 0.69rem; color: var(--ink-dim);
-  font-variant-numeric: tabular-nums;
-}
-
-.sc-export-body { padding: 0.95rem 1rem; display: flex; flex-direction: column; gap: 0.6rem; }
-.sc-dl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 0.55rem; }
-.sc-dl-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem;
-  padding: 0.55rem 0.72rem; border-radius: 0.5rem;
-  border: 1px solid rgba(129, 140, 248, 0.38); background: rgba(99, 102, 241, 0.16);
-  color: #e0e7ff; font-size: 0.8rem; font-weight: 700; text-align: center;
-  transition: background-color 0.15s, border-color 0.15s;
-}
-.sc-dl-btn:hover { background: var(--accent-bg); border-color: var(--accent-hi); color: #fff; text-decoration: none; }
-.sc-dl-btn-primary { background: var(--accent-bg); border-color: var(--accent-hi); color: #fff; }
-.sc-dl-btn-primary:hover { background: #4338ca; }
-.sc-export-note { margin: 0; font-size: 0.75rem; line-height: 1.45; color: var(--ink-muted); }
-.sc-error-banner {
-  margin-top: 0.6rem; padding: 0.55rem 0.75rem; border-radius: 0.5rem;
-  background: rgba(220, 38, 38, 0.18); border: 1px solid rgba(248, 113, 113, 0.45);
-  color: #fecaca; font-size: 0.8rem;
-}
-.sc-error-banner[hidden] { display: none !important; }
-")
-
-(defparameter *showcase-js*
-  "(function () {
-  var cfg = window.SHOWCASE_CONFIG || {};
-  var slug = cfg.slug || '';
-  var baseUrl = (cfg.urlPrefix || '') + '/demo/' + slug;
-  var canvas = document.getElementById('showcase-x3d');
-  var stageWrap = document.getElementById('sc-stage-wrap');
-  var busyPill = document.getElementById('sc-busy-pill');
-  var statusEl = document.getElementById('sc-status');
-  var statusText = document.getElementById('sc-status-text');
-  var errEl = document.getElementById('sc-error');
-  var readoutsGrid = document.getElementById('sc-readouts-grid');
-  var form = document.getElementById('sc-controls-form');
-  var currentTheme = cfg.defaultTheme || 'dark';
-  var xiteBrowser = null;
-  var pendingTimer = null;
-  var inFlight = 0;
-  var requestSeq = 0;
-  var hasLoadedOnce = false;
-
-  function setBusy(on, label) {
-    if (busyPill) {
-      busyPill.textContent = label || 'Rebuilding model...';
-      busyPill.classList.toggle('is-visible', !!on);
-    }
-    if (statusEl) statusEl.classList.toggle('is-busy', !!on);
-    if (statusText && on) statusText.textContent = 'Rebuilding...';
-  }
-
-  function showError(msg) {
-    if (!errEl) return;
-    if (msg) {
-      errEl.textContent = msg;
-      errEl.hidden = false;
-    } else {
-      errEl.hidden = true;
-    }
-  }
-
-  function collectParams() {
-    var params = {};
-    if (!form) return params;
-    var els = form.querySelectorAll('[data-param-key]');
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      var key = el.getAttribute('data-param-key');
-      var type = el.getAttribute('data-param-type');
-      var v = parseFloat(el.value);
-      if (!isNaN(v)) {
-        params[key] = (type === 'integer') ? Math.round(v) : v;
-      }
-    }
-    return params;
-  }
-
-  function formatParamValue(val, step, unit) {
-    var s = String(step || '1');
-    var decimals = 0;
-    var dot = s.indexOf('.');
-    if (dot >= 0) decimals = s.length - dot - 1;
-    var txt = decimals > 0 ? Number(val).toFixed(decimals) : String(Math.round(val));
-    return unit ? (txt + ' ' + unit) : txt;
-  }
-
-  function updateDownloadLinks(params) {
-    var qs = new URLSearchParams();
-    Object.keys(params).forEach(function (k) { qs.set(k, String(params[k])); });
-    var query = qs.toString();
-    var links = document.querySelectorAll('[data-export-ext]');
-    for (var i = 0; i < links.length; i++) {
-      var ext = links[i].getAttribute('data-export-ext');
-      links[i].href = baseUrl + '/export.' + ext + (query ? ('?' + query) : '');
-    }
-  }
-
-  function renderReadouts(readouts) {
-    if (!readoutsGrid || !Array.isArray(readouts)) return;
-    readoutsGrid.innerHTML = '';
-    for (var i = 0; i < readouts.length; i++) {
-      var r = readouts[i];
-      var card = document.createElement('div');
-      card.className = 'sc-metric is-flash';
-      var lbl = document.createElement('div');
-      lbl.className = 'sc-metric-label';
-      lbl.textContent = r.label || '';
-      var val = document.createElement('div');
-      val.className = 'sc-metric-val';
-      val.textContent = r.value || '';
-      if (r.unit) {
-        var u = document.createElement('span');
-        u.className = 'sc-metric-unit';
-        u.textContent = r.unit;
-        val.appendChild(u);
-      }
-      card.appendChild(lbl);
-      card.appendChild(val);
-      readoutsGrid.appendChild(card);
-    }
-    setTimeout(function () {
-      var cards = readoutsGrid.querySelectorAll('.sc-metric.is-flash');
-      for (var j = 0; j < cards.length; j++) cards[j].classList.remove('is-flash');
-    }, 450);
-  }
-
-  function waitForXite(cb, tries) {
-    tries = tries || 0;
-    if (window.X3D && typeof window.X3D.getBrowser === 'function' && canvas) {
-      try {
-        var b = window.X3D.getBrowser(canvas);
-        if (b && typeof b.createX3DFromString === 'function') {
-          xiteBrowser = b;
-          cb(b);
-          return;
-        }
-      } catch (e) {}
-    }
-    if (tries < 120) {
-      setTimeout(function () { waitForXite(cb, tries + 1); }, 50);
-    }
-  }
-
-  function captureCamera(browser) {
-    try {
-      var vp = browser.activeViewpoint;
-      if (!vp || !hasLoadedOnce) return null;
-      return {
-        pos: vp.getUserPosition ? vp.getUserPosition().copy() : null,
-        ori: vp.getUserOrientation ? vp.getUserOrientation().copy() : null,
-        cor: vp.getUserCenterOfRotation ? vp.getUserCenterOfRotation().copy() : null
-      };
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function applyThemeToScene(browser, theme) {
-    if (!browser || !browser.currentScene) return;
-    try {
-      var bg = browser.currentScene.getNamedNode('studio-bg');
-      if (bg) {
-        if (theme === 'light') {
-          bg.skyColor = new window.X3D.MFColor(new window.X3D.SFColor(0.935, 0.953, 0.976));
-          bg.groundColor = new window.X3D.MFColor(new window.X3D.SFColor(0.885, 0.910, 0.945));
-        } else {
-          bg.skyColor = new window.X3D.MFColor(new window.X3D.SFColor(0.043, 0.067, 0.125));
-          bg.groundColor = new window.X3D.MFColor(new window.X3D.SFColor(0.024, 0.039, 0.075));
-        }
-      }
-    } catch (e) {}
-  }
-
-  function loadX3DString(x3dText, keepCamera) {
-    waitForXite(function (browser) {
-      var saved = keepCamera ? captureCamera(browser) : null;
-      Promise.resolve(browser.createX3DFromString(x3dText)).then(function (scene) {
-        return Promise.resolve(browser.replaceWorld(scene)).then(function () {
-          applyThemeToScene(browser, currentTheme);
-          if (saved && saved.pos && saved.ori && browser.activeViewpoint) {
-            try {
-              var vp = browser.activeViewpoint;
-              if (vp.setPosition) vp.setPosition(saved.pos);
-              if (vp.setOrientation) vp.setOrientation(saved.ori);
-              if (saved.cor && vp.setCenterOfRotation) vp.setCenterOfRotation(saved.cor);
-            } catch (e) {}
-          } else {
-            try { browser.viewAll(0); } catch (e) {}
-          }
-          hasLoadedOnce = true;
-        });
-      }).catch(function (err) {
-        showError('3D viewer failed to load scene: ' + (err && err.message ? err.message : String(err)));
-      });
-    });
-  }
-
-  function rebuildLive(keepCamera) {
-    var params = collectParams();
-    updateDownloadLinks(params);
-    var mySeq = ++requestSeq;
-    inFlight++;
-    setBusy(true, 'Rebuilding model...');
-    showError('');
-    fetch(baseUrl + '/api/build', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ params: params, theme: currentTheme })
-    }).then(function (resp) {
-      if (!resp.ok) throw new Error('Server returned HTTP ' + resp.status);
-      return resp.json();
-    }).then(function (data) {
-      if (mySeq !== requestSeq) return;
-      if (!data || !data.ok) throw new Error((data && data.error) || 'Model rebuild failed');
-      renderReadouts(data.readouts);
-      loadX3DString(data.x3d, keepCamera);
-      if (statusText) statusText.textContent = 'Live Gendl · ' + data.buildMs + ' ms';
-    }).catch(function (err) {
-      if (mySeq === requestSeq) showError(err && err.message ? err.message : String(err));
-    }).finally(function () {
-      inFlight = Math.max(0, inFlight - 1);
-      if (inFlight === 0) setBusy(false);
-    });
-  }
-
-  function scheduleRebuild() {
-    if (pendingTimer) clearTimeout(pendingTimer);
-    pendingTimer = setTimeout(function () {
-      pendingTimer = null;
-      rebuildLive(true);
-    }, 180);
-  }
-
-  // Wire parametric controls
-  if (form) {
-    var inputs = form.querySelectorAll('[data-param-key]');
-    for (var i = 0; i < inputs.length; i++) {
-      (function (el) {
-        var key = el.getAttribute('data-param-key');
-        var step = el.getAttribute('data-param-step');
-        var unit = el.getAttribute('data-param-unit') || '';
-        var badge = document.getElementById('sc-val-' + key);
-        el.addEventListener('input', function () {
-          if (badge) badge.textContent = formatParamValue(el.value, step, unit);
-          scheduleRebuild();
-        });
-        el.addEventListener('change', function () {
-          if (badge) badge.textContent = formatParamValue(el.value, step, unit);
-          if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
-          rebuildLive(true);
-        });
-      })(inputs[i]);
-    }
-  }
-
-  // Reset defaults button
-  var resetBtn = document.getElementById('sc-reset-defaults');
-  if (resetBtn && form) {
-    resetBtn.addEventListener('click', function () {
-      var inputs = form.querySelectorAll('[data-param-key]');
-      for (var i = 0; i < inputs.length; i++) {
-        var el = inputs[i];
-        var def = el.getAttribute('data-default');
-        var key = el.getAttribute('data-param-key');
-        var step = el.getAttribute('data-param-step');
-        var unit = el.getAttribute('data-param-unit') || '';
-        el.value = def;
-        var badge = document.getElementById('sc-val-' + key);
-        if (badge) badge.textContent = formatParamValue(def, step, unit);
-      }
-      rebuildLive(false);
-    });
-  }
-
-  // Viewpoint preset buttons
-  var viewBtns = document.querySelectorAll('[data-view-preset]');
-  for (var v = 0; v < viewBtns.length; v++) {
-    viewBtns[v].addEventListener('click', function () {
-      var name = this.getAttribute('data-view-preset');
-      waitForXite(function (browser) {
-        try {
-          if (name === 'reset') {
-            var h = browser.currentScene.getNamedNode('view-hero');
-            if (h) h.set_bind = true;
-            browser.viewAll(0);
-          } else {
-            var vp = browser.currentScene.getNamedNode('view-' + name);
-            if (vp) vp.set_bind = true;
-            browser.viewAll(0);
-          }
-        } catch (e) {}
-      });
-    });
-  }
-
-  // Dark / Light studio backdrop toggle
-  var themeBtns = document.querySelectorAll('[data-studio-theme]');
-  for (var t = 0; t < themeBtns.length; t++) {
-    themeBtns[t].addEventListener('click', function () {
-      currentTheme = this.getAttribute('data-studio-theme') || 'dark';
-      if (stageWrap) stageWrap.setAttribute('data-studio', currentTheme);
-      for (var k = 0; k < themeBtns.length; k++) {
-        themeBtns[k].classList.toggle('is-active', themeBtns[k] === this);
-      }
-      if (xiteBrowser) applyThemeToScene(xiteBrowser, currentTheme);
-    });
-  }
-
-  // Viewport / Source tab switcher
-  var tabBtns = document.querySelectorAll('[data-sc-tab]');
-  var vpPanel = document.getElementById('sc-viewport-panel');
-  var srcPanel = document.getElementById('sc-source-panel');
-  for (var tb = 0; tb < tabBtns.length; tb++) {
-    tabBtns[tb].addEventListener('click', function () {
-      var which = this.getAttribute('data-sc-tab');
-      for (var k = 0; k < tabBtns.length; k++) {
-        tabBtns[k].setAttribute('aria-selected', tabBtns[k] === this ? 'true' : 'false');
-      }
-      if (vpPanel) vpPanel.hidden = (which !== 'viewport');
-      if (srcPanel) srcPanel.hidden = (which !== 'source');
-    });
-  }
-
-  // Copy source button
-  var copyBtn = document.getElementById('sc-copy-source');
-  var sourceEl = document.getElementById('sc-source-code');
-  if (copyBtn && sourceEl) {
-    copyBtn.addEventListener('click', function () {
-      var text = sourceEl.textContent || '';
-      function done() {
-        copyBtn.textContent = 'Copied!';
-        setTimeout(function () { copyBtn.textContent = 'Copy Source'; }, 1800);
-      }
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done, function () { done(); });
-      } else {
-        done();
-      }
-    });
-  }
-
-  // Quick showcase switcher
-  var switcher = document.getElementById('sc-switcher');
-  if (switcher) {
-    switcher.addEventListener('change', function () {
-      if (this.value && this.value !== slug) {
-        window.location.href = (cfg.urlPrefix || '') + '/demo/' + this.value;
-      }
-    });
-  }
-
-  // Load initial X3D scene embedded in the page
-  var initialStore = document.getElementById('sc-initial-x3d');
-  if (initialStore && initialStore.textContent) {
-    loadX3DString(initialStore.textContent, false);
-  }
-  updateDownloadLinks(collectParams());
-})();
-")
-
 ;;; ------------------------------------------------------------------
-;;; HTML Page Renderer
+;;; GWL Web UI (demo-ui-mixin + session-control-mixin + viewport-html-div)
 ;;; ------------------------------------------------------------------
 
-(defun format-param-display (spec val)
-  (let* ((type (getf spec :type))
-         (step (getf spec :step))
-         (unit (or (getf spec :unit) ""))
-         (num-str (cond
-                    ((eq type :integer) (format nil "~d" (round val)))
-                    ((and (numberp step) (< step 1))
-                     (let ((dec (if (< step 0.1) 2 1)))
-                       (format nil (if (= dec 2) "~,2f" "~,1f") (float val))))
-                    (t (format nil "~,1f" (float val))))))
-    (if (plusp (length unit))
-        (format nil "~a ~a" num-str unit)
-        num-str)))
+(define-object showcase-number-control (gwl:number-form-control)
+  :documentation
+  (:description "Number form control bound to a showcase parameter descriptor plist."
+   :author "Genworks International")
+  :input-slots
+  (spec
+   (default (getf (the spec) :default))
+   (min (getf (the spec) :min))
+   (max (getf (the spec) :max))
+   (step (getf (the spec) :step))
+   (ajax-submit-on-change? t)))
 
-(defun render-showcase-page (demo &optional param-source)
-  "Render the complete interactive HTML page for DEMO."
-  (let ((t0 (get-internal-real-time)))
-    (multiple-value-bind (model param-table model-ms readouts)
-        (build-showcase-model demo param-source)
-      (declare (ignore model-ms))
-      (let* ((slug (getf demo :slug))
-             (title (getf demo :title))
-             (badge (getf demo :badge))
-             (subtitle (getf demo :subtitle))
-             (src-file (getf demo :source-file))
-             (source-text (read-source-file src-file))
-             (src-lines (line-count source-text))
-             (theme (or (getf demo :default-theme) :dark))
-             (x3d-xml (model-x3d-document model (getf demo :hero-view) :theme theme))
-             (build-ms (max 1 (round (* 1000.0 (/ (- (get-internal-real-time) t0)
-                                                  internal-time-units-per-second)))))
+(define-object showcase-menu-control (gwl:menu-form-control)
+  :documentation
+  (:description "Menu selector form control bound to a showcase parameter descriptor plist."
+   :author "Genworks International")
+  :input-slots
+  (spec
+   (default (getf (the spec) :default))
+   (size 1)
+   (ajax-submit-on-change? t)
+   (choice-plist
+    (loop for (val lbl) in (getf (the spec) :choices)
+          append (list val lbl)))))
+
+(define-object showcase-ui (demos-common:demo-ui-mixin
+                            gwl:session-control-mixin
+                            gwl:base-html-page)
+  :documentation
+  (:description "Interactive showcase UI powered by GWL's viewport-html-div
+(:image-format :x-ite / :svg / :hidden-line), live parameter controls over gdlAjax,
+derived engineering readouts, STL/OpenUSD downloads, and live source code panes."
+   :author "Genworks International")
+
+  :input-slots
+  ((demo-slug "ventilated-disc-brake")
+   (view-projection-key :hero)
+   (view-projection-vector
+    (destructuring-bind (hx hy hz) (getf (the demo) :hero-view)
+      (unitize-vector (make-vector hx hy hz))))
+   (graphics-format-default :x-ite))
+
+  :computed-slots
+  ((demo (or (find-showcase-demo (the demo-slug))
+             (first *showcase-demos*)))
+   (title (format nil "~a — Live Interactive Gendl Demo" (getf (the demo) :title)))
+   (use-x-ite? t)
+   (use-x3dom? nil)
+   (use-svgpanzoom? t)
+   (param-specs (getf (the demo) :params))
+   (number-specs (remove-if (lambda (s) (eq (getf s :type) :select)) (the param-specs)))
+   (menu-specs (remove-if-not (lambda (s) (eq (getf s :type) :select)) (the param-specs)))
+   (source-pane-objects
+    (let ((sym (find-symbol-ci (getf (the demo) :class) (getf (the demo) :package))))
+      (when sym (list sym))))
+   (source-pane-functions nil)
+
+   (additional-header-content
+    (string-append
+     (call-next-method)
+     (with-lhtml-string ()
+       (:style (str "
+.sc-badge{display:inline-flex;align-items:center;padding:0.2rem 0.65rem;border-radius:9999px;background:#eef2ff;border:1px solid #c7d2fe;color:#4338ca;font-size:0.75rem;font-weight:700;letter-spacing:0.03em;text-transform:uppercase}
+.sc-switcher{padding:0.4rem 0.7rem;border-radius:0.375rem;border:1px solid #d1d5db;background:#fff;color:#111827;font-size:0.875rem}
+.sc-dl-btn{display:inline-flex;align-items:center;justify-content:center;padding:0.5rem 0.9rem;border-radius:0.375rem;border:1px solid #d1d5db;background:#fff;color:#1f2937;font-size:0.875rem;font-weight:600;text-decoration:none}
+.sc-dl-btn:hover{background:#f9fafb;border-color:#6366f1;color:#4338ca}
+.sc-dl-btn-primary{background:#4f46e5;border-color:#4f46e5;color:#fff}
+.sc-dl-btn-primary:hover{background:#4338ca;color:#fff}
+")))))
+
+   ;; Overridden from demo-ui-mixin so the pane offers X_ITE Shaded / Wireframe / Hidden line.
+   (viewport-toolbar-html
+    (with-lhtml-string ()
+      (:div :class "absolute left-1 top-1 z-10 flex items-center rounded bg-white/80 px-2 py-0.5 text-xs shadow backdrop-blur select-none"
+        (:span :class "text-gray-600" "View")
+        (str (the view-control form-control)))
+      (:div :class "absolute right-1 top-1 z-10 flex overflow-hidden rounded bg-white/80 text-xs shadow backdrop-blur select-none"
+        (dolist (choice '((:x-ite "Shaded") (:svg "Wireframe") (:hidden-line "Hidden line")))
+          (let ((active? (eql (first choice) (the graphics-format))))
+            (htm (:span :class (if active?
+                                   "px-2 py-0.5 bg-indigo-600 text-white"
+                                   "px-2 py-0.5 cursor-pointer text-gray-600 hover:text-indigo-700")
+                        :title (if active? "The current graphics format" "Switch the graphics format")
+                        :onclick (unless active?
+                                   (the (gdl-ajax-call :function-key :set-graphics-format!
+                                                       :arguments (list (first choice)))))
+                        (str (second choice)))))))))
+
+   ;; Coerce live control values into validated model initargs and query hash table.
+   (param-state
+    (let ((initargs '())
+          (table (make-hash-table :test #'equal))
+          (specs (the param-specs)))
+      (dotimes (i (length specs))
+        (let* ((spec (nth i specs))
+               (ctrl (the (control-for-spec spec)))
+               (raw (the-object ctrl value))
+               (val (coerce-param-value spec raw)))
+          (setf (gethash (getf spec :key) table) val)
+          (push val initargs)
+          (push (getf spec :slot) initargs)))
+      (cons initargs table)))
+
+   (model-initargs (car (the param-state)))
+   (param-values-table (cdr (the param-state)))
+
+   (model
+    (let ((cls (find-symbol-ci (getf (the demo) :class) (getf (the demo) :package))))
+      (unless cls
+        (error "Model class ~a not found in package ~a"
+               (getf (the demo) :class) (getf (the demo) :package)))
+      (apply #'make-object cls (the model-initargs))))
+
+   (objects (list (the model)))
+   (readouts (funcall (getf (the demo) :readouts-fn) (the model)))
+
+   (export-query
+    (let ((tbl (the param-values-table)))
+      (with-output-to-string (s)
+        (let ((first? t))
+          (dolist (spec (the param-specs))
+            (let* ((key (getf spec :key))
+                   (val (gethash key tbl)))
+              (unless first? (write-char #\& s))
+              (setf first? nil)
+              (format s "~a=~a" key val)))))))
+
+   (body
+    (let* ((demo (the demo))
+           (slug (getf demo :slug))
+           (title (getf demo :title))
+           (badge (getf demo :badge))
+           (subtitle (getf demo :subtitle))
+           (src-file (getf demo :source-file))
+           (source-text (read-source-file src-file))
+           (src-lines (line-count source-text)))
+      (with-lhtml-string ()
+        (:div :class "max-w-7xl mx-auto p-6"
+          (:div :class "mb-4 flex flex-wrap items-center justify-between gap-4"
+            (:div :class "flex items-center gap-4"
+              (:a :href "/gallery/"
+                  :class "text-sm font-medium text-indigo-600 hover:text-indigo-500"
+                  "← Back to Gallery")
+              (when gwl:*developing?*
+                (htm (:div :class "text-xs text-gray-500 [&_a]:text-indigo-600 [&_a]:font-medium [&_p]:m-0"
+                       (str (the development-links))))))
+            (:div :class "flex items-center gap-2"
+              (:label :for "sc-switcher" :class "text-xs font-medium text-gray-500" "Showcase:")
+              (:select :id "sc-switcher" :class "sc-switcher" :aria-label "Switch showcase demo"
+                       :onchange (format nil "if(this.value){location.href='~a/demo/'+this.value;}"
+                                         (or demos-common:*url-prefix* ""))
+                (dolist (other *showcase-demos*)
+                  (let ((oslug (getf other :slug))
+                        (otitle (getf other :title)))
+                    (htm (:option :value oslug :selected (when (string= oslug slug) "selected")
+                                  (str (escape-html otitle)))))))))
+
+          (:div :class "mb-6"
+            (:div :class "flex flex-wrap items-center gap-3 mb-2"
+              (:h1 :class "text-3xl font-bold text-gray-900" (str (escape-html title)))
+              (:span :class "sc-badge" (str (escape-html badge))))
+            (:p :class "text-base text-gray-600 max-w-5xl" (str (escape-html subtitle))))
+
+          (:div :class "grid grid-cols-1 lg:grid-cols-3 gap-6"
+            (:div :class "lg:col-span-2 space-y-6"
+              (str (the (card :title "Interactive 3D Viewport"
+                              :subtitle "Drag to orbit, scroll to zoom, right-drag to pan. Your custom viewpoint persists across parameter updates and reloads (use ↺ to reset view)."
+                              :content (with-lhtml-string ()
+                                         (:div :class "relative" :style "height: 540px;"
+                                           (str (the viewport-area div)))))))
+              (str (the stats-section div)))
+
+            (:div :class "space-y-6"
+              (str (the (card :title "Parametric Controls"
+                              :subtitle "Values rebuild the live Gendl model over gdlAjax while preserving your 3D viewpoint."
+                              :content (with-lhtml-string ()
+                                         (:div :class "p-6"
+                                           (str (the control-form))
+                                           (str (the download-section div)))))))))
+
+          (:div :class "mt-6"
+            (str (the (card :title "Gendl Source Code"
+                            :subtitle (format nil "Reconstituted live object definition plus complete source file (showcase/source/~a, ~d lines)."
+                                              src-file src-lines)
+                            :content (with-lhtml-string ()
+                                       (str (the source-code-panes))
+                                       (:details :class "border-t border-gray-200"
+                                         (:summary :class "px-6 py-3 cursor-pointer select-none font-mono text-sm font-medium text-indigo-700 hover:bg-gray-50"
+                                           (fmt "Full file: showcase/source/~a (~d lines)" src-file src-lines))
+                                         (:div :class "src-pane"
+                                           (:pre (:code (str (escape-html source-text)))))))))))))))
+
+   (control-form
+    (let ((specs (the param-specs)))
+      (with-form-string (:class "space-y-4")
+        (dotimes (i (length specs))
+          (let* ((spec (nth i specs))
+                 (unit (or (getf spec :unit) ""))
+                 (lo (getf spec :min))
+                 (hi (getf spec :max))
+                 (label (if (and lo hi)
+                            (format nil "~a (~a..~a~@[ ~a~])"
+                                    (getf spec :label) lo hi (when (plusp (length unit)) unit))
+                            (getf spec :label))))
+            (htm (str (the (param-field label (the (control-for-spec spec)))))))))))
+
+   (stats-row
+    (with-lhtml-string ()
+      (:div :class "bg-white rounded-lg shadow-lg overflow-hidden"
+        (:div :class "px-6 py-4 bg-gray-50 border-b border-gray-200"
+          (:h3 :class "text-lg font-medium text-gray-900" "Live Derived Engineering Readouts"))
+        (:div :class "p-6 grid grid-cols-2 sm:grid-cols-3 gap-4"
+          (dolist (r (the readouts))
+            (htm (:div :class "rounded-md border border-gray-200 bg-gray-50 p-3"
+                   (:div :class "text-xs text-gray-500" (str (escape-html (gethash "label" r))))
+                   (:div :class "mt-1 text-lg font-bold text-gray-900 tabular-nums"
+                     (str (escape-html (gethash "value" r)))
+                     (let ((u (gethash "unit" r)))
+                       (when (and u (plusp (length u)))
+                         (htm (:span :class "ml-1 text-xs font-medium text-gray-500"
+                                     (str (escape-html u))))))))))))))
+
+   (download-buttons
+    (let* ((slug (getf (the demo) :slug))
            (prefix (or demos-common:*url-prefix* ""))
+           (qs (the export-query))
            (stl-ok? (stl-export-available?))
-           (usd-ok? (usd-export-available?))
-           (xite-src (format nil "~a/static/3rdpty/x_ite/x_ite.min.js" prefix))
-           (config-json
-             (with-output-to-string (s)
-               (let ((ht (make-hash-table :test #'equal)))
-                 (setf (gethash "slug" ht) slug
-                       (gethash "urlPrefix" ht) prefix
-                       (gethash "defaultTheme" ht) (string-downcase (symbol-name theme)))
-                 (yason:encode ht s)))))
-      (cl-who:with-html-output-to-string (out nil :prologue "<!DOCTYPE html>")
-        (:html :lang "en"
-          (:head
-            (:meta :charset "utf-8")
-            (:meta :name "viewport" :content "width=device-width, initial-scale=1")
-            (:title (cl-who:fmt "~a — Live Interactive Gendl Demo" title))
-            (:style (cl-who:str *showcase-css*))
-            (:script :defer "defer" :src xite-src))
-          (:body
-            ;; Top navigation & switcher bar
-            (:header :class "sc-topbar"
-              (:div :class "sc-topbar-left"
-                (:a :href "/gallery/" :class "sc-back" "← Back to Gallery")
-                (:span :class "sc-badge" (cl-who:str (escape-html badge)))
-                (:h1 :class "sc-title" (cl-who:str (escape-html title))))
-              (:div :class "sc-topbar-right"
-                (:select :id "sc-switcher" :class "sc-switcher" :aria-label "Switch showcase demo"
-                  (dolist (other *showcase-demos*)
-                    (let ((oslug (getf other :slug))
-                          (otitle (getf other :title)))
-                      (cl-who:htm
-                       (:option :value oslug :selected (when (string= oslug slug) "selected")
-                                (cl-who:str (escape-html otitle)))))))
-                (:span :id "sc-status" :class "sc-status"
-                  (:span :class "sc-status-dot")
-                  (:span :id "sc-status-text" (cl-who:fmt "Live Gendl · ~d ms" build-ms)))))
+           (usd-ok? (usd-export-available?)))
+      (flet ((dl (ext)
+               (format nil "~a/demo/~a/export.~a?~a" prefix slug ext qs)))
+        (with-lhtml-string ()
+          (:div :class "mt-6 pt-6 border-t border-gray-200 space-y-3"
+            (:div :class "text-xs font-semibold uppercase tracking-wider text-gray-500" "Export 3D Model")
+            (:div :class "flex flex-wrap gap-2"
+              (when stl-ok?
+                (htm (:a :href (dl "stl") :download (format nil "~a.stl" slug)
+                         :class "sc-dl-btn sc-dl-btn-primary" "Download .STL")))
+              (when usd-ok?
+                (htm (:a :href (dl "usda") :download (format nil "~a.usda" slug)
+                         :class "sc-dl-btn" "Download .USDA")
+                     (:a :href (dl "usdz") :download (format nil "~a.usdz" slug)
+                         :class "sc-dl-btn" "Download .USDZ"))))
+            (:p :class "text-xs text-gray-500"
+                (str (if usd-ok?
+                         "Exports reflect your live parameter values from Gendl's native STL and OpenUSD lenses."
+                         "Exports reflect your live parameter values from Gendl's native STL lens.")))))))))
 
-            (:main :class "sc-shell"
-              (:p :class "sc-subtitle" (cl-who:str (escape-html subtitle)))
+  :functions
+  ((control-for-spec (spec)
+     (if (eq (getf spec :type) :select)
+         (the (menu-controls (or (position spec (the menu-specs) :test #'eq) 0)))
+         (the (number-controls (or (position spec (the number-specs) :test #'eq) 0))))))
 
-              (:div :class "sc-workspace"
-                ;; Left column: 3D Viewport / Source Code + Derived Engineering Readouts
-                (:div
-                  (:section :class "sc-panel"
-                    (:div :class "sc-tabs"
-                      (:div :class "sc-tab-group" :role "tablist"
-                        (:button :type "button" :class "sc-tab" :role "tab"
-                                 :data-sc-tab "viewport" :aria-selected "true"
-                                 "Interactive 3D")
-                        (:button :type "button" :class "sc-tab" :role "tab"
-                                 :data-sc-tab "source" :aria-selected "false"
-                                 (cl-who:fmt "Gendl Source (~d lines)" src-lines)))
-                      (:span :class "sc-source-meta" (cl-who:str (escape-html src-file))))
+  :objects
+  ((number-controls :type 'showcase-number-control
+                    :sequence (:size (length (the number-specs)))
+                    :spec (nth (the-child index) (the number-specs)))
 
-                    ;; 3D X_ITE Viewport Panel
-                    (:div :id "sc-viewport-panel" :class "sc-viewport-panel"
-                      (:div :id "sc-stage-wrap" :class "sc-stage-wrap"
-                            :data-studio (string-downcase (symbol-name theme))
-                        (:div :class "sc-view-bar"
-                          (:div :class "sc-btn-group" :role "group" :aria-label "Camera viewpoints"
-                            (:button :type "button" :class "sc-view-btn" :data-view-preset "hero" "Hero")
-                            (:button :type "button" :class "sc-view-btn" :data-view-preset "front" "Front")
-                            (:button :type "button" :class "sc-view-btn" :data-view-preset "right" "Side")
-                            (:button :type "button" :class "sc-view-btn" :data-view-preset "top" "Top")
-                            (:button :type "button" :class "sc-view-btn" :data-view-preset "reset" "Reset"))
-                          (:div :class "sc-btn-group" :role "group" :aria-label "Viewport studio backdrop"
-                            (:button :type "button"
-                                     :class (if (eq theme :dark) "sc-view-btn is-active" "sc-view-btn")
-                                     :data-studio-theme "dark" "Dark")
-                            (:button :type "button"
-                                     :class (if (eq theme :light) "sc-view-btn is-active" "sc-view-btn")
-                                     :data-studio-theme "light" "Light")))
-                        (:|x3d-canvas| :id "showcase-x3d" :|splashScreen| "false" :|cache| "false")
-                        (:div :class "sc-orbit-hint" "Drag to orbit · Scroll to zoom · Right-drag to pan")
-                        (:div :id "sc-busy-pill" :class "sc-busy-pill" "Rebuilding model...")))
+   (menu-controls :type 'showcase-menu-control
+                  :sequence (:size (length (the menu-specs)))
+                  :spec (nth (the-child index) (the menu-specs)))
 
-                    ;; Inspectable Gendl Source Panel
-                    (:div :id "sc-source-panel" :class "sc-source-panel" :hidden "hidden"
-                      (:div :class "sc-source-head"
-                        (:span :class "sc-source-meta"
-                               (cl-who:fmt "showcase/source/~a · ~d lines · ~a chars"
-                                           src-file src-lines (format-thousands (length source-text))))
-                        (:div :class "sc-source-actions"
-                          (:span :class "sc-soon-pill" "Coming soon: open in Prompt Studio or Readymacs")
-                          (:button :type "button" :id "sc-copy-source" :class "sc-copy-btn" "Copy Source")))
-                      (:pre :class "sc-source-pre"
-                        (:code :id "sc-source-code" (cl-who:str (escape-html source-text))))))
+   (stats-section :type 'gwl:base-html-div
+                  :inner-html (the stats-row))
 
-                  ;; Live Derived Engineering Readouts
-                  (:section :class "sc-readouts-wrap" :aria-label "Derived engineering readouts"
-                    (:h2 :class "sc-section-label" "Live Derived Engineering Readouts")
-                    (:div :id "sc-readouts-grid" :class "sc-readouts-grid"
-                      (dolist (r readouts)
-                        (cl-who:htm
-                         (:div :class "sc-metric"
-                           (:div :class "sc-metric-label" (cl-who:str (escape-html (gethash "label" r))))
-                           (:div :class "sc-metric-val"
-                             (cl-who:str (escape-html (gethash "value" r)))
-                             (let ((u (gethash "unit" r)))
-                               (when (and u (plusp (length u)))
-                                 (cl-who:htm (:span :class "sc-metric-unit" (cl-who:str (escape-html u)))))))))))))
-
-                ;; Right column: Live Parametric Controls + Export Buttons
-                (:aside :class "sc-side"
-                  (:section :class "sc-panel"
-                    (:div :class "sc-card-head"
-                      (:h2 :class "sc-card-title" "Parametric Controls")
-                      (:button :type "button" :id "sc-reset-defaults" :class "sc-reset-btn" "Reset"))
-                    (:form :id "sc-controls-form" :class "sc-controls-body" :onsubmit "return false;"
-                      (dolist (spec (getf demo :params))
-                        (let* ((key (getf spec :key))
-                               (label (getf spec :label))
-                               (type (getf spec :type))
-                               (def (getf spec :default))
-                               (val (gethash key param-table def))
-                               (unit (or (getf spec :unit) ""))
-                               (step (getf spec :step))
-                               (lo (getf spec :min))
-                               (hi (getf spec :max))
-                               (id (format nil "sc-ctrl-~a" key))
-                               (val-id (format nil "sc-val-~a" key)))
-                          (cl-who:htm
-                           (:div :class "sc-ctrl-row"
-                             (:div :class "sc-ctrl-top"
-                               (:label :class "sc-ctrl-label" :for id (cl-who:str (escape-html label)))
-                               (:span :id val-id :class "sc-ctrl-val"
-                                      (cl-who:str (escape-html (format-param-display spec val)))))
-                             (if (eq type :select)
-                                 (cl-who:htm
-                                  (:select :id id :class "sc-select"
-                                           :data-param-key key :data-param-type "select"
-                                           :data-param-step "0.1" :data-param-unit unit
-                                           :data-default (format nil "~a" def)
-                                    (dolist (ch (getf spec :choices))
-                                      (cl-who:htm
-                                       (:option :value (format nil "~a" (first ch))
-                                                :selected (when (< (abs (- val (first ch))) 1d-4) "selected")
-                                                (cl-who:str (escape-html (second ch))))))))
-                                 (cl-who:htm
-                                  (:input :type "range" :id id :class "sc-range"
-                                          :min (format nil "~a" lo) :max (format nil "~a" hi)
-                                          :step (format nil "~a" step) :value (format nil "~a" val)
-                                          :data-param-key key
-                                          :data-param-type (string-downcase (symbol-name type))
-                                          :data-param-step (format nil "~a" step)
-                                          :data-param-unit unit
-                                          :data-default (format nil "~a" def))
-                                  (:div :class "sc-ctrl-bounds"
-                                    (:span (cl-who:fmt "~a~@[ ~a~]" lo (when (plusp (length unit)) unit)))
-                                    (:span (cl-who:fmt "~a~@[ ~a~]" hi (when (plusp (length unit)) unit))))))))))
-                      (:div :id "sc-error" :class "sc-error-banner" :hidden "hidden")))
-
-                  (:section :class "sc-panel"
-                    (:div :class "sc-card-head"
-                      (:h2 :class "sc-card-title" "Export 3D Model"))
-                    (:div :class "sc-export-body"
-                      (:div :class "sc-dl-grid"
-                        (when stl-ok?
-                          (cl-who:htm
-                           (:a :class "sc-dl-btn sc-dl-btn-primary" :data-export-ext "stl"
-                               :href (format nil "~a/demo/~a/export.stl" prefix slug)
-                               :download (format nil "~a.stl" slug)
-                               "Download .STL")))
-                        (when usd-ok?
-                          (cl-who:htm
-                           (:a :class "sc-dl-btn" :data-export-ext "usda"
-                               :href (format nil "~a/demo/~a/export.usda" prefix slug)
-                               :download (format nil "~a.usda" slug)
-                               "Download .USDA")
-                           (:a :class "sc-dl-btn" :data-export-ext "usdz"
-                               :href (format nil "~a/demo/~a/export.usdz" prefix slug)
-                               :download (format nil "~a.usdz" slug)
-                               "Download .USDZ"))))
-                      (:p :class "sc-export-note"
-                          (cl-who:str
-                           (if usd-ok?
-                               "Exports reflect your current slider parameters directly from Gendl's native STL and OpenUSD lenses."
-                               "Exports reflect your current slider parameters directly from Gendl's native STL lens."))))))))
-
-            ;; Initial X3D XML payload embedded safely in a non-executed script block
-            (:script :id "sc-initial-x3d" :type "text/plain"
-              (cl-who:str x3d-xml))
-            (:script (cl-who:fmt "window.SHOWCASE_CONFIG = ~a;" config-json))
-            (:script (cl-who:str *showcase-js*)))))))))
-
-;;; ------------------------------------------------------------------
-;;; HTTP Request Handlers
-;;; ------------------------------------------------------------------
-
-(defun handle-showcase-page (demo req ent)
-  (let* ((query (net.aserve:request-query req))
-         (html (render-showcase-page demo query)))
-    (net.aserve:with-http-response (req ent :content-type "text/html; charset=utf-8")
-      (net.aserve:with-http-body (req ent)
-        (write-string html net.html.generator:*html-stream*)))))
-
-(defun handle-showcase-build (demo req ent)
-  (let ((result (make-hash-table :test #'equal)))
-    (handler-case
-        (let* ((raw-body (net.aserve:get-request-body req))
-               (parsed (when (and (stringp raw-body) (plusp (length raw-body)))
-                         (ignore-errors (yason:parse raw-body))))
-               (param-source (if (and (hash-table-p parsed) (hash-table-p (gethash "params" parsed)))
-                                 (gethash "params" parsed)
-                                 (or (and (hash-table-p parsed) parsed)
-                                     (net.aserve:request-query req))))
-               (theme-str (and (hash-table-p parsed) (gethash "theme" parsed)))
-               (theme (if (and (stringp theme-str) (string-equal theme-str "light"))
-                          :light :dark)))
-          (let ((t0 (get-internal-real-time)))
-            (multiple-value-bind (model param-table model-ms readouts)
-                (build-showcase-model demo param-source)
-              (declare (ignore model-ms))
-              (let* ((x3d (model-x3d-document model (getf demo :hero-view) :theme theme))
-                     (total-ms (max 1 (round (* 1000.0 (/ (- (get-internal-real-time) t0)
-                                                          internal-time-units-per-second))))))
-                (setf (gethash "ok" result) t
-                      (gethash "slug" result) (getf demo :slug)
-                      (gethash "buildMs" result) total-ms
-                      (gethash "x3d" result) x3d
-                      (gethash "readouts" result) readouts
-                      (gethash "params" result) param-table)))))
-      (error (e)
-        (setf (gethash "ok" result) nil
-              (gethash "error" result) (princ-to-string e))))
-    (let ((json (with-output-to-string (s) (yason:encode result s))))
-      (net.aserve:with-http-response (req ent :content-type "application/json; charset=utf-8")
-        (net.aserve:with-http-body (req ent)
-          (write-string json net.html.generator:*html-stream*))))))
+   (download-section :type 'gwl:base-html-div
+                     :inner-html (the download-buttons))))
 
 (defun handle-showcase-export (demo kind req ent)
   (let ((slug (getf demo :slug))
