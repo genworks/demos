@@ -122,12 +122,12 @@
    (neg-xv (the (:face-normal-vector :left)))
    (rp (/ (the ring-pitch-diameter) 2.0))
    (rpp (* (the rp) (/ (the pinion-teeth) (float (the ring-teeth)))))
+   ;; Ring pitch-cone angle.  The pinion's is its complement, 90 deg -
+   ;; gamma-r, so the pinion uses cos-gr and sin-gr where its own sine
+   ;; and cosine would go (the spiders do the same with gamma-s).
    (gamma-r (atan (the ring-teeth) (the pinion-teeth)))
-   (gamma-p (- (/ pi 2) (the gamma-r)))
    (sin-gr (sin (the gamma-r)))
    (cos-gr (cos (the gamma-r)))
-   (sin-gp (sin (the gamma-p)))
-   (cos-gp (cos (the gamma-p)))
    (face-rp (* 0.13 (the ring-pitch-diameter)))
    (ring-back-x 45)
    (apex-x (- (the ring-back-x) (the rpp)))
@@ -145,8 +145,8 @@
            :back-center (translate (the center) :right (the apex-x) :front (the rp))
            :axis (the yv) :ref (the xv) :spin (the pinion-angle)
            :teeth (the pinion-teeth) :r-back (the rpp)
-           :r-front (- (the rpp) (* (the face-rp) (the sin-gp)))
-           :face-len (* (the face-rp) (the cos-gp))
+           :r-front (- (the rpp) (* (the face-rp) (the cos-gr)))
+           :face-len (* (the face-rp) (the sin-gr))
            :color '(0.88 0.68 0.22) :specular '(0.98 0.90 0.65) :shininess 0.78)
    (input-shaft :type 'cylinder
                 :center (translate (the center) :right (the apex-x) :front (+ (the rp) 58))
