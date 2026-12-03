@@ -394,7 +394,7 @@
              (wr (the-object m wheel-rate-n-per-mm))
              (sl (the-object m spring-length-mm))
              (wm (the-object m wheel-mass-kg)))
-        (list (make-readout "Dynamic Camber" (format nil "~+,2f" camber) "°")
+        (list (make-readout "Dynamic Camber" (format nil "~,2@f" camber) "°")
               (make-readout "Roll-Center Height" (format nil "~,1f" rc) "mm")
               (make-readout "Coil Motion Ratio" (format nil "~,3f" mr) "")
               (make-readout "Effective Wheel Rate" (format nil "~,1f" wr) "N/mm")
