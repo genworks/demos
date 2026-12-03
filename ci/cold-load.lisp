@@ -3393,6 +3393,13 @@ loaded) its page too."
     (format t "~&~%Smoke run through what loaded, on port ~a~%" (http-port))
     (smoke-pages loaded)
     (when (member :x3dom-page loaded) (smoke-x3dom-page))
+    (when (member :showcase-demos loaded)
+      (smoke "showcase-demos publish and 9 interactive routes + live build + STL"
+             (lambda ()
+               (uiop:symbol-call :showcase-demos :publish-showcase-demos!)
+               (uiop:symbol-call :showcase-demos :run-showcase-self-test
+                                 :port (http-port) :check-stl? t :check-usd? nil)
+               t)))
     (when (member :prompt-lab loaded)
       (smoke-prompt-lab (and (member :prompt-lab-sheet loaded) t))))
   (setq *smoke-failures* (nreverse *smoke-failures*))
