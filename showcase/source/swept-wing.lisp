@@ -260,9 +260,12 @@
                :chord (let ((eta (+ 0.05 (* (/ (float (the-child index) 1d0)
                                                (max 1 (1- (the rib-count)))) 0.90))))
                         (* 0.88 (the (station-chord eta))))
+               ;; A rib spans 88% of the local chord, starting 6% aft of the
+               ;; leading edge, so its quarter-chord sits at 0.06 + 0.25 * 0.88
+               ;; of the local chord.
                :center (let ((eta (+ 0.05 (* (/ (float (the-child index) 1d0)
                                                (max 1 (1- (the rib-count)))) 0.90))))
-                         (the (station-point eta 0.25)))
+                         (the (station-point eta (+ 0.06 (* 0.25 0.88)))))
                :orientation (let ((eta (+ 0.05 (* (/ (float (the-child index) 1d0)
                                                      (max 1 (1- (the rib-count)))) 0.90))))
                               (the (station-orientation (* (the washout-deg) eta)))))
