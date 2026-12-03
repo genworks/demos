@@ -185,9 +185,9 @@
    ;; Aerodynamic pylon slinging turbofan under the wingbox
    (pylon :type 'box
           :center (translate (the eng-center) :right 1.55 :top 1.02)
-          :orientation (alignment :rear (rotate-vector-d (the (:face-normal-vector :right))
-                                                        -7.97
-                                                        (the (:face-normal-vector :rear))))
+          ;; Pylon axis runs aft and climbs 0.14 per unit of length.
+          :orientation (alignment :rear (add-vectors (the (:face-normal-vector :right))
+                                                     (scalar*vector 0.14 (the (:face-normal-vector :top)))))
           :width 0.36 :length 2.85 :height 1.18
           :display-controls (list :color '(0.38 0.46 0.56) :shininess 0.76))
    ;; High-bypass turbofan nacelle (lofted exterior + metallic intake lip)

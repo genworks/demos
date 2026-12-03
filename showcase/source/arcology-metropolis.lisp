@@ -178,10 +178,11 @@
                  :orientation (let* ((z-vec (the (:face-normal-vector :top)))
                                      (radial (rotate-vector-d (the (:face-normal-vector :right))
                                                               (* (the-child index) (/ 360.0 18))
-                                                              z-vec))
-                                     (tang (cross-vectors z-vec radial)))
-                                (alignment :right (rotate-vector-d radial -7.97 tang)
-                                           :top (rotate-vector-d z-vec -7.97 tang)))
+                                                              z-vec)))
+                                ;; Petals tilt up toward the rim, rising 0.14 per
+                                ;; unit of radius.
+                                (alignment :right (add-vectors radial (scalar*vector 0.14 z-vec))
+                                           :top (subtract-vectors z-vec (scalar*vector 0.14 radial))))
                  :width (* 0.32 (the plaza-radius)) :length 9.5 :height 0.55
                  :display-controls (list :color '(0.08 0.56 0.72) :shininess 0.92
                                          :specular-color '(0.65 0.96 1.0)

@@ -183,12 +183,16 @@
                                                      (the (:face-normal-vector :top))))
                                (rm (* 0.5 (+ (the hub-radius) (the tip-radius)))))
                            (translate-along-vector (translate (the center) :down 54.0) dir rm))
-                 :orientation (let ((radial (rotate-vector-d (the (:face-normal-vector :right))
-                                                             (* (the-child index) (/ 360.0 18))
-                                                             (the (:face-normal-vector :top)))))
+                 ;; Vane stagger: each vane's face normal leans 0.35 tangential
+                 ;; to 0.94 axial.
+                 :orientation (let* ((z-vec (the (:face-normal-vector :top)))
+                                     (radial (rotate-vector-d (the (:face-normal-vector :right))
+                                                              (* (the-child index) (/ 360.0 18))
+                                                              z-vec))
+                                     (tang (cross-vectors z-vec radial)))
                                 (alignment :right radial
-                                           :top (rotate-vector-d (the (:face-normal-vector :top))
-                                                                 -20.42 radial)))
+                                           :top (add-vectors (scalar*vector 0.94 z-vec)
+                                                             (scalar*vector 0.35 tang))))
                  :width (- (the tip-radius) (the hub-radius) -8.0)
                  :length 26.0 :height 4.5
                  :display-controls (list :color '(0.48 0.56 0.65) :shininess 0.78
