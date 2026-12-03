@@ -2680,6 +2680,26 @@ loaded) its page too."
                                           unless ok collect label)))
                        (when failed (error "OpenUSD pricing: ~{~a~^; ~}" failed))
                        t))))
+          ;; a deployment's model is refused by its size, and the refusal
+          ;; says the size (deploy.lisp model-size-refusal, used by the
+          ;; private front's deploy door and the command line's)
+          (smoke "prompt-lab refuses a model file past the deployment limit, naming its size"
+                 (lambda ()
+                   (let* ((max (symbol-value (find-symbol "*MAX-MODEL-CHARACTERS*" :prompt-lab)))
+                          (why (lambda (model) (uiop:symbol-call :prompt-lab :model-size-refusal model)))
+                          (over (funcall why (make-string (1+ max) :initial-element #\a)))
+                          (failed (loop for (label ok) on
+                                        (list "the limit is 4,000,000" (eql max 4000000)
+                                              "a model at the limit taken" (null (funcall why (make-string max :initial-element #\a)))
+                                              "a 1,000,000-character model taken" (null (funcall why (make-string 1000000 :initial-element #\a)))
+                                              "one past the limit refused" (stringp over)
+                                              "the refusal names the size" (and over (search "4,000,001" over) (search "4,000,000" over))
+                                              "an empty model refused" (equal (funcall why "") "There is no model file to deploy.")
+                                              "no model refused" (equal (funcall why nil) "There is no model file to deploy."))
+                                        by #'cddr
+                                        unless ok collect label)))
+                     (when failed (error "model size: ~{~a~^; ~}" failed))
+                     t)))
           ;; the OpenUSD a lab or an app hands out is the mesh alone, never
           ;; a solid's exact boundary representation: a probe type whose
           ;; lens writes the representation it was asked for; a model with

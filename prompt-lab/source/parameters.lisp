@@ -768,6 +768,13 @@ saying the gate has not told it."
 (defparameter *max-deployments* 200
   "Integer. Deployments this lab keeps for its engine, all owners together.")
 
+(defparameter *max-model-characters* 4000000
+  "Integer. The longest model file a deployment takes, in characters
+(model-size-refusal, deploy.lisp): the private front's deploy door and the
+command line's refuse a longer one by its size.  The body limits a proxy
+puts on those doors are sized from it: the model rides in a JSON body,
+escaped, at most about twice its length.")
+
 (defparameter *deployment-payments?* nil
   "Boolean. Whether a deployed model's priced downloads are sold on its
 page: a file's toll opened at the gate through the same doors as a web
