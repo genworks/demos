@@ -18,14 +18,10 @@
 
 (in-package :genworks.gallery.swept-wing)
 
-(defun wing-naca-points (m p tt chord x-le y-pos z-pos twist-deg cant-deg &key (n 13))
-  "Closed 3D NACA airfoil section positioned at (X-LE, Y-POS, Z-POS),
-rotated by washout TWIST-DEG and winglet dihedral CANT-DEG."
-  (let* ((tw (* twist-deg (/ pi 180.0d0)))
-         (ctw (cos tw)) (stw (sin tw))
-         (ca (* cant-deg (/ pi 180.0d0)))
-         (cca (cos ca)) (sca (sin ca))
-         (upper '()) (lower '()))
+(defun naca-xz-points (m p tt chord &key (n 13))
+  "Closed 2D NACA 4-digit airfoil points in local XZ plane around quarter-chord."
+  (let ((upper '())
+        (lower '()))
     (loop for i from 0 to n do
       (let* ((beta (* pi (/ (float i 1d0) n)))
              (xc (* 0.5d0 (- 1.0d0 (cos beta))))
@@ -41,26 +37,18 @@ rotated by washout TWIST-DEG and winglet dihedral CANT-DEG."
                         ((< xc p) (* (/ (* 2.0d0 m) (* p p)) (- p xc)))
                         (t (* (/ (* 2.0d0 m) (expt (- 1.0d0 p) 2)) (- p xc)))))
              (ang (atan dyc)))
-        (flet ((to-3d (u v)
-                 (let* ((dx (* (- u 0.25d0) chord))
-                        (dz (* v chord))
-                        ;; Twist around quarter-chord
-                        (xr (+ (* dx ctw) (* dz stw)))
-                        (zr (+ (* (- dx) stw) (* dz ctw)))
-                        ;; Cant angle rotates local Z into Y-Z plane for blended winglet
-                        (yw (- y-pos (* zr sca)))
-                        (zw (+ z-pos (* zr cca))))
-                   (make-point (+ x-le (* 0.25d0 chord) xr) yw zw))))
-          (push (to-3d (- xc (* yt (sin ang))) (+ yc (* yt (cos ang)))) upper)
-          (push (to-3d (+ xc (* yt (sin ang))) (- yc (* yt (cos ang)))) lower))))
+        (flet ((to-xz (u v)
+                 (make-point (* (- u 0.25d0) chord) 0.0d0 (* v chord))))
+          (push (to-xz (- xc (* yt (sin ang))) (+ yc (* yt (cos ang)))) upper)
+          (push (to-xz (+ xc (* yt (sin ang))) (- yc (* yt (cos ang)))) lower))))
     (let ((pts (append (nreverse upper) (cdr lower))))
       (append pts (list (first pts))))))
 
-(defun nacelle-ring-points (cx cy cz rx rz &key (n 32))
-  "Closed elliptical/circular ring in the YZ plane at axial station CX."
-  (loop for i from 0 to n
-        for a = (* 2.0d0 pi (/ (float i 1d0) n))
-        collect (make-point cx (+ cy (* rx (cos a))) (+ cz (* rz (sin a))))))
+(define-object wing-section (b-spline-curve)
+  :input-slots (m (p 0.40d0) tt chord (n 13))
+  :computed-slots
+  ((local? t)
+   (control-points (naca-xz-points (the m) (the p) (the tt) (the chord) :n (the n)))))
 
 (define-object swept-wing (base-object)
   :input-slots
@@ -75,28 +63,25 @@ rotated by washout TWIST-DEG and winglet dihedral CANT-DEG."
    ("Under-wing turbofan span fraction" engine-eta 0.34))
 
   :computed-slots
-  ((sweep-rad (* (the sweep-deg) (/ pi 180.0d0)))
-   (dihedral-rad (* (the dihedral-deg) (/ pi 180.0d0)))
+  ((sweep-rad (degrees-to-radians (the sweep-deg)))
+   (dihedral-rad (degrees-to-radians (the dihedral-deg)))
+   (sweep-tan (tan (the sweep-rad)))
+   (dihedral-tan (tan (the dihedral-rad)))
    (taper-ratio (/ (the tip-chord) (the root-chord)))
    (wing-area-m2 (* 2.0 (* 0.5 (+ (the root-chord) (the tip-chord))) (the semi-span)))
    (aspect-ratio (/ (expt (* 2.0 (the semi-span)) 2) (the wing-area-m2)))
    ;; Main wing stations (eta 0..1) + 4 blended winglet transition stations
    (wing-specs
-    (let ((b (the semi-span)) (cr (the root-chord)) (ct (the tip-chord))
-          (tsw (tan (the sweep-rad))) (tdi (tan (the dihedral-rad)))
-          (wo (the washout-deg)) (wh (the winglet-height)))
+    (let ((b (the semi-span)) (wo (the washout-deg)) (wh (the winglet-height)))
       (flet ((main-st (eta)
-               (let* ((y (* eta b))
-                      (c (if (< eta 0.30)
-                             (+ cr (* (- (* 0.64 cr) cr) (/ eta 0.30)))
-                             (+ (* 0.64 cr) (* (- ct (* 0.64 cr)) (/ (- eta 0.30) 0.70)))))
-                      (x-qc (* y tsw))
-                      (x-le (- x-qc (* 0.25 c)))
-                      (z (* y tdi))
+               (let* ((c (the (station-chord eta)))
+                      (x-qc (* eta b (the sweep-tan)))
+                      (y (* eta b))
+                      (z (the (station-z eta)))
                       (tw (* wo eta))
                       (m (* 0.024 (- 1.0 (* 0.7 eta))))
                       (tt (+ (* 0.145 (- 1.0 eta)) (* 0.095 eta))))
-                 (list m 0.40 tt c x-le y z tw 0.0))))
+                 (list m 0.40 tt c x-qc y z tw 0.0))))
         (let* ((tip (main-st 1.0))
                (tx (fifth tip)) (ty (sixth tip)) (tz (seventh tip)) (tc (fourth tip)))
           (list (main-st 0.0)
@@ -105,15 +90,21 @@ rotated by washout TWIST-DEG and winglet dihedral CANT-DEG."
                 (main-st 0.55)
                 (main-st 0.80)
                 tip
-                ;; Smoothly canted blended winglet transition
-                (list 0.010 0.40 0.088 (* 0.84 tc) (+ tx 0.28) (+ ty 0.48) (+ tz (* 0.14 wh)) (- wo 0.4) 28.0)
-                (list 0.008 0.40 0.082 (* 0.66 tc) (+ tx 0.72) (+ ty 0.86) (+ tz (* 0.44 wh)) (- wo 0.6) 60.0)
-                (list 0.004 0.40 0.075 (* 0.46 tc) (+ tx 1.24) (+ ty 1.08) (+ tz (* 0.78 wh)) (- wo 0.8) 76.0)
-                (list 0.000 0.40 0.068 (* 0.28 tc) (+ tx 1.62) (+ ty 1.20) (+ tz wh) (- wo 1.0) 80.0))))))
+                ;; Smoothly canted blended winglet transition (quarter-chord offsets)
+                (list 0.010 0.40 0.088 (* 0.84 tc) (+ tx (* 0.25 (* 0.84 tc)) (- (* 0.25 tc)) 0.28)
+                      (+ ty 0.48) (+ tz (* 0.14 wh)) (- wo 0.4) 28.0)
+                (list 0.008 0.40 0.082 (* 0.66 tc) (+ tx (* 0.25 (* 0.66 tc)) (- (* 0.25 tc)) 0.72)
+                      (+ ty 0.86) (+ tz (* 0.44 wh)) (- wo 0.6) 60.0)
+                (list 0.004 0.40 0.075 (* 0.46 tc) (+ tx (* 0.25 (* 0.46 tc)) (- (* 0.25 tc)) 1.24)
+                      (+ ty 1.08) (+ tz (* 0.78 wh)) (- wo 0.8) 76.0)
+                (list 0.000 0.40 0.068 (* 0.28 tc) (+ tx (* 0.25 (* 0.28 tc)) (- (* 0.25 tc)) 1.62)
+                      (+ ty 1.20) (+ tz wh) (- wo 1.0) 80.0))))))
    ;; Engine center coordinates under wing at engine-eta
    (eng-y (* (the engine-eta) (the semi-span)))
-   (eng-x (- (* (the eng-y) (tan (the sweep-rad))) 1.85))
-   (eng-z (- (* (the eng-y) (tan (the dihedral-rad))) 1.15))
+   (eng-x (- (* (the eng-y) (the sweep-tan)) 1.85))
+   (eng-z (- (* (the eng-y) (the dihedral-tan)) 1.15))
+   (eng-center (translate (the center)
+                          :right (the eng-x) :rear (the eng-y) :top (the eng-z)))
    (nacelle-profile
     '((-1.95 0.72 0.72) (-1.78 0.90 0.88) (-1.20 1.02 0.99)
       (-0.10 1.04 1.01) (1.05 0.96 0.94) (1.85 0.76 0.75)))
@@ -127,10 +118,23 @@ rotated by washout TWIST-DEG and winglet dihedral CANT-DEG."
            (+ cr (* (- (* 0.64 cr) cr) (/ eta 0.30)))
            (+ (* 0.64 cr) (* (- ct (* 0.64 cr)) (/ (- eta 0.30) 0.70))))))
    (station-le-x (eta)
-     (- (* eta (the semi-span) (tan (the sweep-rad)))
+     (- (* eta (the semi-span) (the sweep-tan))
         (* 0.25 (the (station-chord eta)))))
    (station-z (eta)
-     (* eta (the semi-span) (tan (the dihedral-rad)))))
+     (* eta (the semi-span) (the dihedral-tan)))
+   (station-point (eta &optional (chord-frac 0.25))
+     (translate (the center)
+                :right (+ (the (station-le-x eta)) (* chord-frac (the (station-chord eta))))
+                :rear (* eta (the semi-span))
+                :top (the (station-z eta))))
+   (station-orientation (twist-deg &optional (cant-deg 0.0))
+     (let* ((x-vec (the (:face-normal-vector :right)))
+            (y-vec (the (:face-normal-vector :rear)))
+            (z-vec (the (:face-normal-vector :top)))
+            (right-dir (rotate-vector-d x-vec twist-deg y-vec))
+            (top-dir (rotate-vector-d (rotate-vector-d z-vec twist-deg y-vec)
+                                      cant-deg x-vec)))
+       (alignment :right right-dir :top top-dir))))
 
   :objects
   (;; Sculpted aerodynamic translucent lofted wing + blended winglet skin
@@ -141,55 +145,45 @@ rotated by washout TWIST-DEG and winglet dihedral CANT-DEG."
                                       :shininess 0.88 :transparency 0.46))
    ;; Internal structural front & rear wingbox spars (visible through skin)
    (front-spar :type 'box
-               :center (let* ((p0 (make-point (+ (the (station-le-x 0.02)) (* 0.20 (the (station-chord 0.02))))
-                                              (* 0.02 (the semi-span)) (the (station-z 0.02))))
-                              (p1 (make-point (+ (the (station-le-x 0.96)) (* 0.22 (the (station-chord 0.96))))
-                                              (* 0.96 (the semi-span)) (the (station-z 0.96)))))
-                         (midpoint p0 p1))
-               :orientation (let* ((p0 (make-point (+ (the (station-le-x 0.02)) (* 0.20 (the (station-chord 0.02))))
-                                                   (* 0.02 (the semi-span)) (the (station-z 0.02))))
-                                   (p1 (make-point (+ (the (station-le-x 0.96)) (* 0.22 (the (station-chord 0.96))))
-                                                   (* 0.96 (the semi-span)) (the (station-z 0.96)))))
-                              (alignment :right (subtract-vectors p1 p0)))
+               :center (midpoint (the (station-point 0.02 0.20))
+                                 (the (station-point 0.96 0.22)))
+               :orientation (alignment :right (subtract-vectors (the (station-point 0.96 0.22))
+                                                                (the (station-point 0.02 0.20))))
                :width (* 1.08 (the semi-span)) :length 0.14 :height 0.28
                :display-controls (list :color '(0.90 0.72 0.24) :shininess 0.82
                                        :specular-color '(1.0 0.94 0.70)))
    (rear-spar :type 'box
-              :center (let* ((p0 (make-point (+ (the (station-le-x 0.02)) (* 0.64 (the (station-chord 0.02))))
-                                             (* 0.02 (the semi-span)) (the (station-z 0.02))))
-                             (p1 (make-point (+ (the (station-le-x 0.96)) (* 0.64 (the (station-chord 0.96))))
-                                             (* 0.96 (the semi-span)) (the (station-z 0.96)))))
-                        (midpoint p0 p1))
-              :orientation (let* ((p0 (make-point (+ (the (station-le-x 0.02)) (* 0.64 (the (station-chord 0.02))))
-                                                  (* 0.02 (the semi-span)) (the (station-z 0.02))))
-                                  (p1 (make-point (+ (the (station-le-x 0.96)) (* 0.64 (the (station-chord 0.96))))
-                                                  (* 0.96 (the semi-span)) (the (station-z 0.96)))))
-                             (alignment :right (subtract-vectors p1 p0)))
+              :center (midpoint (the (station-point 0.02 0.64))
+                                (the (station-point 0.96 0.64)))
+              :orientation (alignment :right (subtract-vectors (the (station-point 0.96 0.64))
+                                                               (the (station-point 0.02 0.64))))
               :width (* 1.02 (the semi-span)) :length 0.14 :height 0.22
               :display-controls (list :color '(0.90 0.72 0.24) :shininess 0.82
                                       :specular-color '(1.0 0.94 0.70)))
    ;; Internal structural wing ribs along span
    (ribs :type 'extruded-solid :sequence (:size (the rib-count))
          :profile (the (rib-curves (the-child index)))
-         :axis-vector (make-vector 0 1 0)
+         :axis-vector (the (:face-normal-vector :rear))
          :distance 0.07
          :display-controls (list :color '(0.86 0.60 0.22) :shininess 0.75
                                  :specular-color '(1.0 0.88 0.65)))
    ;; Fuselage root barrel stub for structural context
    (fuselage-stub :type 'cylinder-solid
-                  :center (make-point 0.6 -1.55 0.35)
-                  :orientation (alignment :rear (make-vector 1 0 0))
+                  :center (translate (the center) :right 0.6 :front 1.55 :top 0.35)
+                  :orientation (alignment :rear (the (:face-normal-vector :right)))
                   :length 8.6 :radius 1.85
                   :display-controls (list :color '(0.84 0.88 0.93) :shininess 0.76
                                           :specular-color '(0.96 0.98 1.0)))
    (fuselage-belly :type 'box
-                   :center (make-point 0.9 -0.15 -0.25)
+                   :center (translate (the center) :right 0.9 :front 0.15 :down 0.25)
                    :width 5.4 :length 1.4 :height 1.1
                    :display-controls (list :color '(0.36 0.44 0.56) :shininess 0.72))
    ;; Aerodynamic pylon slinging turbofan under the wingbox
    (pylon :type 'box
-          :center (make-point (+ (the eng-x) 1.55) (the eng-y) (+ (the eng-z) 1.02))
-          :orientation (alignment :rear (make-vector 1 0 0.14))
+          :center (translate (the eng-center) :right 1.55 :top 1.02)
+          :orientation (alignment :rear (rotate-vector-d (the (:face-normal-vector :right))
+                                                        -7.97
+                                                        (the (:face-normal-vector :rear))))
           :width 0.36 :length 2.85 :height 1.18
           :display-controls (list :color '(0.38 0.46 0.56) :shininess 0.76))
    ;; High-bypass turbofan nacelle (lofted exterior + metallic intake lip)
@@ -198,9 +192,9 @@ rotated by washout TWIST-DEG and winglet dihedral CANT-DEG."
             :display-controls (list :color '(0.88 0.92 0.96) :shininess 0.84
                                     :specular-color '(1.0 1.0 1.0)))
    (intake-lip :type 'torus
-               :center (make-point (+ (the eng-x) -1.92) (the eng-y) (the eng-z))
+               :center (translate (the eng-center) :left 1.92)
                :major-radius 0.78 :radius 0.78 :minor-radius 0.085
-               :orientation (alignment :top (make-vector 1 0 0))
+               :orientation (alignment :top (the (:face-normal-vector :right)))
                :display-controls (list :color '(0.80 0.84 0.90) :shininess 0.92
                                        :specular-color '(1.0 1.0 1.0)))
    (core-nozzle :type 'lofted-surface
@@ -208,48 +202,73 @@ rotated by washout TWIST-DEG and winglet dihedral CANT-DEG."
                 :display-controls (list :color '(0.46 0.40 0.36) :shininess 0.82
                                         :specular-color '(0.88 0.80 0.74)))
    (exhaust-plug :type 'cone-solid
-                 :center (make-point (+ (the eng-x) 2.95) (the eng-y) (the eng-z))
-                 :orientation (alignment :rear (make-vector 1 0 0))
+                 :center (translate (the eng-center) :right 2.95)
+                 :orientation (alignment :rear (the (:face-normal-vector :right)))
                  :length 0.95 :radius 0.24 :radius-1 0.02 :radius-2 0.24
                  :display-controls (list :color '(0.34 0.30 0.28) :shininess 0.80))
    (fan-spinner :type 'cone-solid
-                :center (make-point (+ (the eng-x) -1.55) (the eng-y) (the eng-z))
-                :orientation (alignment :rear (make-vector -1 0 0))
+                :center (translate (the eng-center) :left 1.55)
+                :orientation (alignment :rear (the (:face-normal-vector :left)))
                 :length 0.65 :radius 0.26 :radius-1 0.02 :radius-2 0.26
                 :display-controls (list :color '(0.18 0.22 0.28) :shininess 0.82))
    (fan-blades :type 'box :sequence (:size 16)
-               :center (let ((a (* (the-child index) (/ (* 2 pi) 16))))
-                         (make-point (+ (the eng-x) -1.25)
-                                     (+ (the eng-y) (* 0.48 (cos a)))
-                                     (+ (the eng-z) (* 0.48 (sin a)))))
-               :orientation (let ((a (* (the-child index) (/ (* 2 pi) 16))))
-                              (alignment :right (make-vector 0 (cos a) (sin a))
-                                         :top (make-vector 0.55 (- (* 0.83 (sin a))) (* 0.83 (cos a)))))
+               :center (let ((radial (rotate-vector-d (the (:face-normal-vector :rear))
+                                                      (* (the-child index) (/ 360.0 16))
+                                                      (the (:face-normal-vector :right)))))
+                         (translate-along-vector (translate (the eng-center) :left 1.25) radial 0.48))
+               :orientation (let* ((x-vec (the (:face-normal-vector :right)))
+                                   (radial (rotate-vector-d (the (:face-normal-vector :rear))
+                                                            (* (the-child index) (/ 360.0 16))
+                                                            x-vec))
+                                   (tang (cross-vectors x-vec radial)))
+                              (alignment :right radial
+                                         :top (rotate-vector-d tang -33.53 radial)))
                :width 0.54 :length 0.22 :height 0.035
                :display-controls (list :color '(0.52 0.58 0.66) :shininess 0.88
                                        :specular-color '(0.95 0.98 1.0))))
 
   :hidden-objects
-  ((wing-curves :type 'b-spline-curve :sequence (:size 10) :degree 2
-                :control-points
-                (destructuring-bind (m p tt c x-le y z tw cant)
-                    (nth (the-child index) (the wing-specs))
-                  (wing-naca-points m p tt c x-le y z tw cant)))
-   (rib-curves :type 'b-spline-curve :sequence (:size (the rib-count)) :degree 1
-               :control-points
-               (let* ((eta (+ 0.05 (* (/ (float (the-child index) 1d0) (max 1 (1- (the rib-count)))) 0.90)))
-                      (c (* 0.88 (the (station-chord eta))))
-                      (x-le (+ (the (station-le-x eta)) (* 0.06 (the (station-chord eta)))))
-                      (y (* eta (the semi-span)))
-                      (z (the (station-z eta)))
-                      (tw (* (the washout-deg) eta))
-                      (tt (+ (* 0.12 (- 1.0 eta)) (* 0.08 eta))))
-                 (wing-naca-points 0.018 0.40 tt c x-le y z tw 0.0 :n 9)))
-   (nacelle-curves :type 'b-spline-curve :sequence (:size 6) :degree 2
-                   :control-points
-                   (destructuring-bind (dx ry rz) (nth (the-child index) (the nacelle-profile))
-                     (nacelle-ring-points (+ (the eng-x) dx) (the eng-y) (the eng-z) ry rz)))
-   (core-curves :type 'b-spline-curve :sequence (:size 3) :degree 2
-                :control-points
-                (destructuring-bind (dx ry rz) (nth (the-child index) (the core-profile))
-                  (nacelle-ring-points (+ (the eng-x) dx) (the eng-y) (the eng-z) ry rz)))))
+  ((unit-circle :type 'circular-curve
+                :radius 1.0
+                :center (make-point 0 0 0)
+                :orientation (alignment :top (make-vector 1 0 0)))
+   (wing-curves :type 'wing-section :sequence (:size 10) :degree 2
+                :m (first (nth (the-child index) (the wing-specs)))
+                :p (second (nth (the-child index) (the wing-specs)))
+                :tt (third (nth (the-child index) (the wing-specs)))
+                :chord (fourth (nth (the-child index) (the wing-specs)))
+                :center (destructuring-bind (m p tt c x-qc y z tw cant)
+                            (nth (the-child index) (the wing-specs))
+                          (declare (ignore m p tt c tw cant))
+                          (translate (the center) :right x-qc :rear y :top z))
+                :orientation (destructuring-bind (m p tt c x-qc y z tw cant)
+                                 (nth (the-child index) (the wing-specs))
+                               (declare (ignore m p tt c x-qc y z))
+                               (the (station-orientation tw cant))))
+   (rib-curves :type 'wing-section :sequence (:size (the rib-count)) :degree 1 :n 9
+               :m 0.018 :p 0.40
+               :tt (let ((eta (+ 0.05 (* (/ (float (the-child index) 1d0)
+                                            (max 1 (1- (the rib-count)))) 0.90))))
+                     (+ (* 0.12 (- 1.0 eta)) (* 0.08 eta)))
+               :chord (let ((eta (+ 0.05 (* (/ (float (the-child index) 1d0)
+                                               (max 1 (1- (the rib-count)))) 0.90))))
+                        (* 0.88 (the (station-chord eta))))
+               :center (let ((eta (+ 0.05 (* (/ (float (the-child index) 1d0)
+                                               (max 1 (1- (the rib-count)))) 0.90))))
+                         (the (station-point eta 0.25)))
+               :orientation (let ((eta (+ 0.05 (* (/ (float (the-child index) 1d0)
+                                                     (max 1 (1- (the rib-count)))) 0.90))))
+                              (the (station-orientation (* (the washout-deg) eta)))))
+   (nacelle-curves :type 'boxed-curve :sequence (:size 6)
+                   :curve-in (the unit-circle)
+                   :scale-x (third (nth (the-child index) (the nacelle-profile)))
+                   :scale-y (second (nth (the-child index) (the nacelle-profile)))
+                   :center (translate (the eng-center)
+                                      :right (first (nth (the-child index) (the nacelle-profile))))
+                   :orientation (alignment :top (the (:face-normal-vector :right))))
+   (core-curves :type 'boxed-curve :sequence (:size 3)
+                :curve-in (the unit-circle)
+                :scale (second (nth (the-child index) (the core-profile)))
+                :center (translate (the eng-center)
+                                   :right (first (nth (the-child index) (the core-profile))))
+                :orientation (alignment :top (the (:face-normal-vector :right))))))
