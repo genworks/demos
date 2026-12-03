@@ -131,7 +131,11 @@
      (let* ((x-vec (the (:face-normal-vector :right)))
             (y-vec (the (:face-normal-vector :rear)))
             (z-vec (the (:face-normal-vector :top)))
-            (right-dir (rotate-vector-d x-vec twist-deg y-vec))
+            ;; Twist about the spanwise axis, then cant about the streamwise
+            ;; axis, applied alike to both frame vectors so they stay
+            ;; orthogonal.
+            (right-dir (rotate-vector-d (rotate-vector-d x-vec twist-deg y-vec)
+                                        cant-deg x-vec))
             (top-dir (rotate-vector-d (rotate-vector-d z-vec twist-deg y-vec)
                                       cant-deg x-vec)))
        (alignment :right right-dir :top top-dir))))
