@@ -4,7 +4,7 @@
 #
 #   pl-deploy FILE --name NAME [--open] [--title TEXT] [--blurb TEXT]
 #             [--file PATH]... [--files DIR] [--no-files]
-#             [--accept-terms] [--no-wait] [--conf FILE]
+#             [--accept-terms] [--no-wait] [--page-wait SECONDS] [--conf FILE]
 #
 # FILE is a web app's model file (a (define-object app ...) in it).  NAME
 # is one of your deployments, and the token must be the one made for it on
@@ -18,12 +18,21 @@
 # the files it has.  A file the page shows must be named in the app's
 # public-files; each is checked live after the deploy.
 #
+# Live means two things, waited for in turn: the deployment serves the file
+# just saved (and the files sent), and then its own page answers 200.  The
+# page is built on its first visit, which can take minutes for a large app;
+# waiting for it here pays that build, so the first visitor does not.
+# --page-wait SECONDS bounds that second wait (0 skips it); --no-wait skips
+# both.  An address that answers it has no deployment of that name is a
+# fault, not a wait: the request reached a machine that does not hold it.
+#
 # Settings, one "key = value" a line, in ~/.config/prompt-lab/cli.conf (or
 # --conf FILE, or $PL_DEPLOY_CONF):
 #
 #   front      = https://lab.example.com/own-lab   the private front's address
 #   token-file = ~/.config/prompt-lab/NAME.token   default: that path, by NAME
-#   wait       = 120                               seconds to wait for it live
+#   wait       = 120                               seconds to wait for the file
+#   page-wait  = 300                               seconds to wait for the page
 #   connect-to = HOST:PORT:HOST2:PORT2             curl's --connect-to, for a
 #                                                  development host (optional)
 #
@@ -31,16 +40,19 @@
 # never printed, never put on a command line and never in an address: it
 # goes to curl on its standard input, in an Authorization header.
 #
-# Exit: 0 deployed and live; 1 usage; 2 settings or token refused; 3 no
-# open private session; 4 a lab or the front not answering; 5 the file
-# is not a web app or did not compile; 6 the deploy was refused; 7 not
-# seen live in time.
+# Exit: 0 deployed and live, its page answering; 1 usage; 2 settings or
+# token refused; 3 no open private session; 4 a lab or the front not
+# answering; 5 the file is not a web app or did not compile (in the lab,
+# or when the deployed page was first built); 6 the deploy was refused;
+# 7 not seen live in time (the file within wait, or the page within
+# page-wait); 8 the deployment's address answers that it has no deployment
+# of that name.
 set -uo pipefail
 
 say() { printf '%-8s %s\n' "$1" "$2"; }
 die() { printf 'pl-deploy: %s\n' "$2" >&2; exit "$1"; }
 
-FILE=""; NAME=""; OPEN=0; TITLE=""; BLURB=""; ACCEPT=0; WAITLIVE=1; CONF=${PL_DEPLOY_CONF:-$HOME/.config/prompt-lab/cli.conf}
+FILE=""; NAME=""; OPEN=0; TITLE=""; BLURB=""; ACCEPT=0; WAITLIVE=1; PAGE_WAIT_ARG=""; CONF=${PL_DEPLOY_CONF:-$HOME/.config/prompt-lab/cli.conf}
 ASSETS=(); FILES_MODE=keep
 while [ $# -gt 0 ]; do
   case $1 in
@@ -55,7 +67,8 @@ while [ $# -gt 0 ]; do
     --accept-terms) ACCEPT=1; shift ;;
     --no-wait) WAITLIVE=0; shift ;;
     --conf) CONF=${2:-}; shift 2 ;;
-    -h|--help) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --page-wait) [[ ${2:-} =~ ^[0-9]+$ ]] || die 1 "--page-wait wants a number of seconds"; PAGE_WAIT_ARG=$2; shift 2 ;;
+    -h|--help) sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die 1 "unknown option $1 (see --help)" ;;
     *) [ -z "$FILE" ] && FILE=$1 || die 1 "one file at a time"; shift ;;
   esac
@@ -64,7 +77,7 @@ done
 [[ $NAME =~ ^[a-z][a-z0-9-]{2,39}$ ]] || die 1 "a deployment's name is 3 to 40 lower-case letters, digits and hyphens, a letter first"
 
 # --- settings ---------------------------------------------------------------
-FRONT=""; TOKEN_FILE=""; LIVE_WAIT=120; CONNECT_TO=""
+FRONT=""; TOKEN_FILE=""; LIVE_WAIT=120; PAGE_WAIT=300; CONNECT_TO=""
 [ -r "$CONF" ] || die 2 "no settings at $CONF (see --help)"
 while IFS= read -r line; do
   line=${line%%#*}; [[ $line =~ ^[[:space:]]*([a-z-]+)[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]] || continue
@@ -72,10 +85,13 @@ while IFS= read -r line; do
     front) FRONT=${BASH_REMATCH[2]%/} ;;
     token-file) TOKEN_FILE=${BASH_REMATCH[2]/#\~/$HOME} ;;
     wait) LIVE_WAIT=${BASH_REMATCH[2]} ;;
+    page-wait) PAGE_WAIT=${BASH_REMATCH[2]} ;;
     connect-to) CONNECT_TO=${BASH_REMATCH[2]} ;;
   esac
 done < "$CONF"
 [ -n "$FRONT" ] || die 2 "the settings name no front (front = https://.../own-lab)"
+PAGE_WAIT=${PAGE_WAIT_ARG:-$PAGE_WAIT}
+[[ $PAGE_WAIT =~ ^[0-9]+$ ]] || die 2 "page-wait in $CONF is not a number of seconds"
 TOKEN_FILE=${TOKEN_FILE:-$HOME/.config/prompt-lab/$NAME.token}
 [ -r "$TOKEN_FILE" ] || die 2 "no token file at $TOKEN_FILE: make a token on the sheet (Monetize) and keep it there"
 case $(stat -c %a "$TOKEN_FILE" 2>/dev/null || stat -f %Lp "$TOKEN_FILE") in
@@ -228,6 +244,30 @@ files_pending() { # true while a file sent is not yet served as sent: an old cop
   done
   return 1
 }
+no_such_deployment() { # the answer in $TMP/out is a lab's 'no deployment of that name'
+  [ "$CODE" = 404 ] && grep -q 'no deployment of that name' "$TMP/out"
+}
+page_live() { # the app's own page, asked for until it answers 200: its first
+  # visit builds it (compiles the file), and this pays that wait
+  [ "$PAGE_WAIT" -gt 0 ] || return 0
+  local began left
+  began=$(date +%s); : > "$TMP/jar"
+  say page "asking for $URL until it answers (its first visit builds it; up to $PAGE_WAIT s)"
+  while :; do
+    left=$(( PAGE_WAIT - ($(date +%s) - began) ))
+    [ $left -gt 0 ] || die 7 "deployed and its file served, but $URL has not answered 200 after $PAGE_WAIT s"
+    CODE=$({ [ -n "$CONNECT_TO" ] && printf 'connect-to = "%s"\n' "$CONNECT_TO"
+             printf 'url = "%s"\n' "$URL"
+           } | curl -sS -L --max-redirs 5 -b "$TMP/jar" -c "$TMP/jar" -m "$left" -o "$TMP/out" -w '%{http_code}' -K - 2>"$TMP/err" || true)
+    CODE=${CODE:-000}
+    case $CODE in
+      200) say page "$URL answers 200 after $(( $(date +%s) - began )) s ($(( $(date +%s) - START )) s since the deploy)"; return 0 ;;
+      404) no_such_deployment && die 8 "$URL answers that it has no deployment named $NAME: the address reached a machine that does not hold it (a routing fault, not a wait)" ;;
+      500) grep -q 'no longer builds' "$TMP/out" && die 5 "deployed, but its page does not build: open the session on the sheet to see why" ;;
+    esac
+    sleep 3
+  done
+}
 [ $WAITLIVE = 1 ] || exit 0
 START=$(date +%s); SOURCE="${URL%/}/prompt-lab/d/$NAME/source?download=model"
 PUBLIC=1; MATCHED=""; FILES_GRACE=30
@@ -241,12 +281,18 @@ while :; do
       [ -n "$MATCHED" ] || MATCHED=$(date +%s)
       if ! files_pending; then
         say live "the deployment serves sha256 $LIVE_SHA after $(( $(date +%s) - START )) s"
-        check_files; exit 0
+        check_files; page_live; exit 0
       fi
     fi
   elif [ "$CODE" = 404 ] && grep -qi 'closed' "$TMP/out"; then
     call GET "$URL"
-    case $CODE in 200|302) say live "closed source: $URL answers ($CODE) after $(( $(date +%s) - START )) s; its file is not served to compare"; exit 0 ;; esac
+    case $CODE in 200|302) say live "closed source: $URL answers ($CODE) after $(( $(date +%s) - START )) s; its file is not served to compare"; page_live; exit 0 ;; esac
+  elif no_such_deployment && [ "$REPLACED" = true ]; then
+    # a deployment being replaced stays registered at its address while
+    # its machine is refreshed, so a lab that says it has none is the
+    # wrong machine; a NEW deployment's address may answer so until the
+    # house has raised it, and is waited for
+    die 8 "$URL answers that it has no deployment named $NAME: the address reached a machine that does not hold it (a routing fault, not a wait)"
   fi
   if [ $(( $(date +%s) - START )) -ge "$LIVE_WAIT" ]; then
     [ -n "$MATCHED" ] && { check_files; die 7 "deployed, but $URL has not shown the new files after $LIVE_WAIT s"; }
