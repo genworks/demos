@@ -247,11 +247,19 @@ file:
              as a web app, session brave-chamfer-63: Compiled and loaded.
     deploy   my-app -> https://my-app.example/  replaced
     live     the deployment serves sha256 5e0c... after 9 s
+    page     asking for https://my-app.example/ until it answers (its first visit builds it; up to 300 s)
+    page     https://my-app.example/ answers 200 after 41 s (50 s since the deploy)
 
 `saved` is what the lab holds, counted by the lab; `live` is the
 deployment's own source download, asked until it serves that text.  A
 closed-source deployment serves no source, so for one `live` reports
-the app answering instead.  It refuses, with one line and its own exit
+the app answering instead.  `page` is the app's own page, asked until it
+answers 200: a deployment builds on its first visit, and waiting for it
+here pays that build, so the first visitor does not
+(`page-wait = SECONDS` in the settings or `--page-wait`, 300 by default;
+0 skips it).  An address that answers it has no deployment of that name
+is refused at once (exit 8): the request reached a machine that does not
+hold the deployment, which no amount of waiting mends.  It refuses, with one line and its own exit
 code, a token file others may read, a file that is not a web app, no
 open private session (without `--open`), a lab or front that is not
 answering, a file that does not compile, a token not valid for the
