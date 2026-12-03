@@ -221,8 +221,11 @@
                                                             (* (the-child index) (/ 360.0 16))
                                                             x-vec))
                                    (tang (cross-vectors x-vec radial)))
+                              ;; Blade pitch: the blade face normal leans toward
+                              ;; the fan axis, 0.55 axial to 0.83 tangential.
                               (alignment :right radial
-                                         :top (rotate-vector-d tang -33.53 radial)))
+                                         :top (add-vectors (scalar*vector 0.55 x-vec)
+                                                           (scalar*vector 0.83 tang))))
                :width 0.54 :length 0.22 :height 0.035
                :display-controls (list :color '(0.52 0.58 0.66) :shininess 0.88
                                        :specular-color '(0.95 0.98 1.0))))
