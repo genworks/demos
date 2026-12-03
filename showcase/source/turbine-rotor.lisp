@@ -195,10 +195,13 @@
                                          :specular-color '(0.88 0.92 0.98))))
 
   :hidden-objects
-  ((spinner-profile :type 'b-spline-curve :degree 2 :local? t
+  (;; Control points are local to the rotor (radius along x, height along
+   ;; z); :local? t maps them through the rotor's center and orientation,
+   ;; as the blade section curves do.
+   (spinner-profile :type 'b-spline-curve :degree 2 :local? t
                     :control-points
                     (loop for u in (the spinner-stations)
                           for z = (+ 38.0 (* u (the spinner-length)))
                           for r = (max 3.0 (* (the hub-radius)
                                               (expt (max 0.001d0 (- 1.0d0 (expt u 1.55d0))) 0.58d0)))
-                          collect (translate (the center) :right r :top z)))))
+                          collect (make-point r 0 z)))))
