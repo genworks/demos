@@ -2607,12 +2607,16 @@ loaded) its page too."
           ;; are written as the solids of their shapes; STL wherever it is
           ;; offered, as text (the solids' own) or as binary from Gendl's
           ;; mesh writer, whose 80-byte header says anything: a binary STL
-          ;; is told by its size, 84 bytes and 50 a triangle
+          ;; is told by its size, 84 bytes and 50 a triangle; OpenUSD where
+          ;; the image's Gendl has the writer, as text (.usda opens with its
+          ;; version line) and as a .usdz archive (a zip: PK, the layer's
+          ;; name in the first local header)
           (smoke "prompt-lab download door answers every format it offers"
                  (lambda ()
                    (let ((magic '(("pdf" . "%PDF") ("svg" . "<") ("png" . "PNG")
                                   ("step" . "ISO-10303") ("iges" . "S      1")
-                                  ("stl" . "facet normal"))))
+                                  ("stl" . "facet normal")
+                                  ("usda" . "#usda 1.0") ("usdz" . "scene.usda"))))
                      (dolist (offer (coerce (gethash "downloads" (json-of :get (door "config"))) 'list) t)
                        (let ((kind (gethash "format" offer)))
                          (multiple-value-bind (body status)
@@ -2632,6 +2636,94 @@ loaded) its page too."
           (smoke "prompt-lab download door refuses a format it does not offer"
                  (lambda ()
                    (eql 400 (nth-value 1 (http :get (format nil "~a?session=~a&format=dwg" (door "download") session))))))
+          ;; OpenUSD carries the mesh STL carries, so a deployment whose
+          ;; prices do not name a USD format sells it at STL's price, on a
+          ;; deployed model's record and behind a web app's STL toll alike
+          ;; (deploy.lisp stl-priced-format); a free STL makes USD free
+          (smoke "prompt-lab prices an OpenUSD download a deployment does not name as its STL"
+                 (lambda ()
+                   (flet ((record (&rest prices)
+                            (let ((record (make-hash-table :test #'equal))
+                                  (table (make-hash-table :test #'equal)))
+                              (loop for (format price) on prices by #'cddr
+                                    do (setf (gethash format table) price))
+                              (setf (gethash "file_prices" record) table
+                                    (gethash "name" record) "ci-usd-price"
+                                    (gethash "owner" record) "ci-usd-owner")
+                              record))
+                          (price (record format)
+                            (uiop:symbol-call :prompt-lab :deployment-file-price record format))
+                          (admits? (record format &optional owner)
+                            (uiop:symbol-call :prompt-lab :deployment-admits? record format owner))
+                          (toll (file-tolls kind)
+                            (uiop:symbol-call :prompt-lab :file-toll-key file-tolls kind)))
+                     (let* ((stl (record "stl" 300 "step" 500))
+                            (own (record "stl" 300 "usdz" 100))
+                            (step-only (record "step" 500))
+                            (failed (loop for (label ok) on
+                                          (list "usda at STL's price" (eql (price stl "usda") 300)
+                                                "usdz at STL's price" (eql (price stl "usdz") 300)
+                                                "a usdz price of its own" (eql (price own "usdz") 100)
+                                                "usda beside it at STL's" (eql (price own "usda") 300)
+                                                "usda free with STL free" (null (price step-only "usda"))
+                                                "usdz free with STL free" (null (price step-only "usdz"))
+                                                "svg still free" (null (price stl "svg"))
+                                                "usda refused unpaid" (not (admits? stl "usda"))
+                                                "usda the owner's" (admits? stl "usda" "ci-usd-owner")
+                                                "usdz open with STL free" (admits? step-only "usdz")
+                                                "app usda behind STL's toll" (eq (toll '(:stl :cad) "usda") :cad)
+                                                "app usdz behind STL's toll" (eq (toll '(:stl :cad) "usdz") :cad)
+                                                "app usdz's own toll" (eq (toll '(:stl :cad :usdz :ar) "usdz") :ar)
+                                                "app usda free with STL free" (null (toll '(:step :cad) "usda"))
+                                                "app svg still free" (null (toll '(:stl :cad) "svg")))
+                                          by #'cddr
+                                          unless ok collect label)))
+                       (when failed (error "OpenUSD pricing: ~{~a~^; ~}" failed))
+                       t))))
+          ;; the OpenUSD a lab or an app hands out is the mesh alone, never
+          ;; a solid's exact boundary representation: a probe type whose
+          ;; lens writes the representation it was asked for; a model with
+          ;; no faces, and a download of several objects, are refused (422)
+          (when (uiop:symbol-call :prompt-lab :usd-export-available?)
+            (smoke "prompt-lab writes OpenUSD as the mesh alone, and refuses no faces and several objects"
+                   (lambda ()
+                     (let ((*package* (find-package :gdl-user)))
+                       (eval (read-from-string "(progn
+  (gdl:define-object ci-usd-probe (box))
+  (gdl:define-lens (geom-base::usd ci-usd-probe) ()
+    :output-functions
+    ((geom-base::shape ()
+      (format geom-base::*stream* \"~&# ci-usd-probe ~(~a~)~%\" (geom-base::format-slot geom-base::representation))
+      (call-next-method)))))"))
+                       (let* ((probe (gdl:make-object (read-from-string "ci-usd-probe") :length 2 :width 3 :height 4))
+                              (line (eval (read-from-string "(gdl:make-object 'line :start (make-point 0 0 0) :end (make-point 1 0 0))")))
+                              (file (merge-pathnames "ci-usd-probe.usda" (uiop:temporary-directory)))
+                              (archive (merge-pathnames "ci-usd-probe.usdz" (uiop:temporary-directory))))
+                         (flet ((text (path)
+                                  (with-open-file (in path :element-type '(unsigned-byte 8))
+                                    (let ((all (make-array (file-length in) :element-type '(unsigned-byte 8))))
+                                      (read-sequence all in)
+                                      (map 'string #'code-char all))))
+                                (put (kind object path)
+                                  (uiop:symbol-call :prompt-lab :write-download kind object path)))
+                           (unwind-protect
+                                (progn
+                                  (dolist (case (list (cons "usda" file) (cons "usdz" archive)))
+                                    (multiple-value-bind (ok? note) (put (car case) probe (cdr case))
+                                      (unless ok? (error "~a of a box was refused: ~a" (car case) note)))
+                                    (let ((written (text (cdr case))))
+                                      (unless (search "# ci-usd-probe mesh" written)
+                                        (error "~a was not asked of the lens as the mesh alone" (car case)))
+                                      (unless (search "faceVertexCounts" written)
+                                        (error "~a of a box has no mesh" (car case)))))
+                                  (multiple-value-bind (ok? note) (put "usda" line file)
+                                    (when ok? (error "a model with no faces was written as USD"))
+                                    (unless (search "faces" note) (error "the refusal does not say why: ~a" note)))
+                                  (when (uiop:symbol-call :prompt-lab :write-usd-download "usda" (list probe probe) file)
+                                    (error "a download of several objects was written as one USD stage"))
+                                  t)
+                             (ignore-errors (delete-file file))
+                             (ignore-errors (delete-file archive)))))))))
           ;; an agent that runs elsewhere (external.lisp): its doors are
           ;; shut until the switch is thrown, then the session's tools
           ;; answer its owner over MCP and the agent door keeps the log

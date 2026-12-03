@@ -302,10 +302,32 @@ with a price, and for a model a download that toll stands on."
          (or (eq (session-kind session) :app) (file-prices tolls file-tolls))
          t)))
 
+(defun stl-priced-format (format named?)
+  "The format whose price or toll FORMAT (a string) is sold at: FORMAT
+itself when NAMED? (a function of a format's name: whether the deployment
+prices it) says so, else \"stl\" for an OpenUSD format, which carries the
+same mesh (*usd-formats*, export.lisp), else FORMAT.  So a deployment that
+charges for STL does not give the same geometry away as .usda or .usdz, and
+one whose STL is free gives those free too."
+  (if (and (usd-format? format) (not (funcall named? format)))
+      "stl"
+      format))
+
 (defun deployment-file-price (record format)
   "What deployed model RECORD asks for a download in FORMAT, in the lab's unit;
-nil when that one is free."
-  (monocle:record-file-price record format))
+nil when that one is free.  An OpenUSD format the record's prices do not name
+costs what its STL costs (stl-priced-format)."
+  (monocle:record-file-price record
+                             (stl-priced-format format #'(lambda (name) (monocle:record-file-price record name)))))
+
+(defun file-toll-key (file-tolls kind)
+  "The toll key FILE-TOLLS (a web app's plist, format keyword to toll key)
+puts on download format KIND (a string), or nil when that one is free.  An
+OpenUSD format it does not name stands behind STL's toll (stl-priced-format)."
+  (flet ((named (name)
+           (loop for (format toll) on file-tolls by #'cddr
+                 when (and toll (string-equal format name)) return toll)))
+    (named (stl-priced-format kind #'named))))
 
 (defun deploy-session! (session &key name title blurb payee pot-percent balance? accepted (files :auto))
   "Deploy what SESSION built as NAME.  Values: the record, or nil and the
@@ -1696,7 +1718,8 @@ web app's model as a file, as it stands in that visitor's instance of the
 app -- the first of its objects, inputs and all (web-app's file-link,
 kinds.lisp) -- or, with DOWNLOAD, the objects of the app's downloads entry
 of that key, which must be declared and offer the format.  A toll the entry
-names, or else the one file-tolls puts on the format, answers 402 until
+names, or else the one file-tolls puts on the format (file-toll-key: an
+OpenUSD format it does not name, STL's), answers 402 until
 this visitor has paid it, and spends a use of the payment.  An entry marked
 :cache? of a deployment is kept (*download-cache*, export.lisp) and served
 again until the deployment is deployed anew."
@@ -1713,8 +1736,7 @@ again until the deployment is deployed anew."
                                (or (getf download :formats) '(:stl)))))
          (key (and app entry
                    (or (and download (getf download :toll))
-                       (loop for (format toll) on (the-object app file-tolls) by #'cddr
-                             when (string-equal format kind) return toll))))
+                       (file-toll-key (the-object app file-tolls) kind))))
          (objects (cond (download (let ((object (getf download :object)))
                                     (remove nil (if (listp object) object (list object)))))
                         (app (let ((first (first (the-object app objects)))) (and first (list first))))))
@@ -1753,9 +1775,10 @@ again until the deployment is deployed anew."
                             (handler-case
                                 (with-time-limit (*render-seconds* "download")
                                   (let ((*package* (symbol-package (the-object app type))))
-                                    (if (and (string= kind "stl") (mesh-stl-available?))
-                                        (write-stl-download objects file)
-                                        (write-download kind (first objects) file))))
+                                    (cond ((and (string= kind "stl") (mesh-stl-available?))
+                                           (write-stl-download objects file))
+                                          ((usd-format? kind) (write-usd-download kind objects file))
+                                          (t (write-download kind (first objects) file)))))
                               (serious-condition (condition) (values nil (format nil "The model did not write: ~a" condition)))))
                       (cond ((not ok?)
                              (refuse req ent (net.aserve::make-resp 422 "Unprocessable Entity") "~a" note))

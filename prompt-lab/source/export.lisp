@@ -20,6 +20,9 @@
 ;;         Ghostscript, as for the render tool
 ;;   step  the model's solids, on an engine with them (*engine* :solid)
 ;;   iges  the same
+;;   usda  the model as OpenUSD text (.usda), its mesh only, where the image's
+;;         Gendl has the OpenUSD lens; a model with no faces is a 422
+;;   usdz  the same as an OpenUSD archive (.usdz) for AR viewers
 ;;   stl   the model as one triangle mesh for 3D printing: binary STL in
 ;;         millimeters from any engine whose Gendl has the mesh writer
 ;;         (geom-base's stl-octets, every part with faces, checked as a
@@ -44,7 +47,9 @@
     ("png" "image/png" "png" "PNG picture")
     ("step" "model/step" "stp" "STEP solids")
     ("iges" "model/iges" "igs" "IGES solids")
-    ("stl" "model/stl" "stl" "STL for 3D printing"))
+    ("stl" "model/stl" "stl" "STL for 3D printing")
+    ("usda" "model/vnd.usda" "usda" "OpenUSD (.usda)")
+    ("usdz" "model/vnd.usdz+zip" "usdz" "OpenUSD AR (.usdz)"))
   "Each: the format's name on the address, its content type, the file's
 extension, and the label the page shows.")
 
@@ -82,6 +87,55 @@ lab loads on either."
   "Whether this image writes STL from any mesh, on any engine."
   (and (mesh-stl-function "STL-OCTETS") (mesh-stl-function "STL-REPORT-TEXT") t))
 
+(defun usd-export-available? ()
+  "Whether this image carries Gendl's pure-CL OpenUSD (.usda/.usdz) lens."
+  (and (mesh-stl-function "WRITE-USD") (mesh-stl-function "WRITE-USDZ") t))
+
+(defparameter *usd-formats* '("usda" "usdz")
+  "The OpenUSD download formats.  The lab writes them from the model's mesh
+alone (*usd-representation*), so they carry what STL carries: where a
+deployment's prices do not name one, it costs what STL costs there
+(stl-priced-format, deploy.lisp).")
+
+(defun usd-format? (kind)
+  "Whether KIND (a format's name or keyword) is one of *usd-formats*."
+  (and (member (string-downcase (string kind)) *usd-formats* :test #'string=) t))
+
+(defparameter *usd-representation* :mesh
+  "Keyword. What the lab asks Gendl's OpenUSD lens to write for a solid:
+:mesh, the tessellated shape.  The lens's own default also writes a solid's
+exact boundary representation, which no lab or app download offers.")
+
+(defun usd-faces? (file)
+  "Whether the OpenUSD in FILE has a mesh with at least one face.  A .usdz
+stores its layer uncompressed, so the text is read from either kind."
+  (let* ((octets (with-open-file (in file :element-type '(unsigned-byte 8))
+                   (let ((all (make-array (file-length in) :element-type '(unsigned-byte 8))))
+                     (read-sequence all in)
+                     all)))
+         (mark (map '(vector (unsigned-byte 8)) #'char-code "faceVertexCounts = [")))
+    (loop for start = 0 then (1+ at)
+          for at = (search mark octets :start2 start)
+          while at
+          thereis (let ((next (+ at (length mark))))
+                    (and (< next (length octets)) (/= (aref octets next) (char-code #\])))))))
+
+(defun write-usd-download (kind objects file)
+  "OBJECTS as OpenUSD in FILE: KIND \"usda\" the text layer, \"usdz\" the
+archive Apple's AR viewer opens.  The mesh alone (*usd-representation*).
+Values: true and nil; nil and a reason when OBJECTS are more than one (the
+lens writes one object to a stage) or nothing of them has faces."
+  (if (rest objects)
+      (values nil (format nil "OpenUSD is written for one object at a time, and this download holds ~a."
+                          (length objects)))
+      (progn
+        (funcall (mesh-stl-function (if (string= kind "usdz") "WRITE-USDZ" "WRITE-USD"))
+                 (first objects) file :representation *usd-representation*)
+        (if (usd-faces? file)
+            (values t nil)
+            (values nil (format nil "None of the model's parts has faces (only lines and points), so there is nothing to write as ~:@(~a~)."
+                                kind))))))
+
 (defparameter *stl-units-scale* 1
   "Number. Millimeters a model unit is, for STL: a slicer reads STL in
 millimeters, and the lab's models are drawn in them.")
@@ -108,7 +162,9 @@ aboard."
                             (not (member :genworks-gdl *features*)))
                        (and (string= name "stl")
                             (not (or (solids-available?) (mesh-stl-available?))))
-                       (and (string= name "png") (not (raster-available?))))))
+                       (and (string= name "png") (not (raster-available?)))
+                       (and (member name '("usda" "usdz") :test #'string=)
+                            (not (usd-export-available?))))))
              *download-formats*))
 
 (defun downloads-state ()
@@ -286,6 +342,9 @@ there is nothing to write."
           ;; STL from the mesh, on any engine with the writer
           ((and (string= kind "stl") (mesh-stl-available?))
            (write-stl-download (list model) file))
+          ;; OpenUSD from the mesh (.usda, and .usdz for AR viewers)
+          ((and (usd-format? kind) (usd-export-available?))
+           (write-usd-download kind (list model) file))
           (t
            (multiple-value-bind (solids left-out) (model-solids model)
              (if (null solids)
