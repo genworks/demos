@@ -540,6 +540,8 @@ nil and the reason.  The books keep what it earned."
   (let ((deployed (bt:with-lock-held (*deployed-lock*)
                     (prog1 (gethash name *deployed*) (remhash name *deployed*)))))
     (when deployed
+      ;; its background runs asked to end, and given a short grace (BACKGROUND WORK)
+      (stop-background-runs! deployed)
       (forget-session-kind! deployed)
       (let ((package (find-package (session-package-name deployed))))
         (when package (ignore-errors (delete-package package))))
@@ -1114,6 +1116,212 @@ in its session or deployed.  Nil for a name that is not a plain file name."
 session, deployment or replay this code is compiled in."
   `(let ((folder (own-files-folder ,(package-name *package*))))
      (and folder (namestring folder))))
+
+;;
+;; BACKGROUND WORK (2026-12-03).  An app may do work after its reply -- a
+;; pool of ready answers refilled, tomorrow's puzzle made the day before --
+;; on a thread the lab starts for it: (prompt-lab:lab-background "label"
+;; function), a macro that takes the package the model file is compiled in,
+;; as own-file does.  The lab names the thread after the deployment or
+;; session, holds each to *background-limit* runs at once, meters a
+;; deployment's run as a page run (the author's compute), stops a run past
+;; *background-seconds* (bt2:timeout signalled in it, as at any deadline of
+;; the lab's), and starts none for code whose deployment is paused or gone.
+;; Taking a deployment down, or deploying it again, asks its runs to end --
+;; (prompt-lab:lab-background-stop?) turns true -- and waits
+;; *background-grace-seconds* for them; no thread is ever destroyed.  A
+;; watch reports, and only reports, runs that outlive their budget or their
+;; deployment, and threads the lab did not start.
+;;
+
+(defstruct (background-run (:constructor make-background-run (session owner label)))
+  "One background run: the session or deployment whose code started it
+(SESSION, the struct), OWNER and LABEL as its thread's name says them, the
+thread, when it started, whether it was asked to stop, and whether the
+watch has reported it."
+  session owner label (thread nil) (started (get-universal-time)) (stop? nil) (reported? nil))
+
+(defvar *background-runs* nil
+  "The background runs started and not yet seen to end, under *background-lock*.")
+
+(defvar *background-lock* (bt:make-lock "prompt-lab background"))
+
+(defvar *background-run* nil
+  "In a background run's thread, that run.")
+
+(defun background-run-alive? (run)
+  "Whether RUN's thread runs, or is about to (a run is listed before its
+thread is made)."
+  (let ((thread (background-run-thread run)))
+    (or (null thread) (bt:thread-alive-p thread))))
+
+(defun background-run-over? (run)
+  "Whether RUN is to end: asked to, or past its budget."
+  (or (background-run-stop? run)
+      (> (- (get-universal-time) (background-run-started run)) *background-seconds*)))
+
+(defun deployed-session-name (session)
+  "The deployment SESSION runs as, or nil for a session or a replay."
+  (bt:with-lock-held (*deployed-lock*)
+    (and (eq (gethash (session-id session) *deployed*) session) (session-id session))))
+
+(defun forget-background-run! (run)
+  (bt:with-lock-held (*background-lock*)
+    (setf *background-runs* (delete run *background-runs*))))
+
+(defun background-report! (control &rest arguments)
+  "Say what the background work or its watch saw: on the room's error
+output and in the monitor's audit log.  Reports only; the text."
+  (let ((text (apply #'format nil control arguments)))
+    (ignore-errors (format *error-output* "~&prompt-lab background: ~a~%" text))
+    (ignore-errors (watch-event! :background nil :detail text))
+    text))
+
+(defun run-background (run function)
+  "The body of RUN's thread: FUNCTION called within *background-seconds*."
+  (let ((*background-run* run))
+    (unwind-protect
+         (handler-case (call-with-deadline *background-seconds* function)
+           (bt2:timeout ()
+             (background-report! "~a: ~a stopped after ~d seconds, its budget."
+                                 (background-run-owner run) (background-run-label run) *background-seconds*))
+           (serious-condition (condition)
+             (background-report! "~a: ~a ended on an error: ~a"
+                                 (background-run-owner run) (background-run-label run)
+                                 (or (ignore-errors (clip-line (princ-to-string condition) 300)) "(unprintable)"))))
+      (forget-background-run! run))))
+
+(defun start-background-run (package-name label function)
+  "lab-background's work: a thread running FUNCTION, of no arguments, for
+the session or deployment whose code compiles into PACKAGE-NAME; nil when
+none may start now (BACKGROUND WORK, above)."
+  (let* ((session (own-files-session package-name))
+         (name (and session (deployed-session-name session)))
+         (caller *background-run*)
+         (label (clip-line (if (stringp label) label (princ-to-string label)) 60)))
+    (when (and session
+               (or (functionp function) (and (symbolp function) (fboundp function)))
+               ;; a run asked to end starts no other
+               (not (and caller (background-run-over? caller)))
+               (not (and name (deployment-stopped? name))))
+      (let ((run (make-background-run session (or name (format nil "session ~a" (session-id session))) label)))
+        (when (bt:with-lock-held (*background-lock*)
+                (setf *background-runs* (delete-if-not #'background-run-alive? *background-runs*))
+                (when (< (count session *background-runs* :key #'background-run-session) *background-limit*)
+                  (push run *background-runs*)))
+          (if (or
+               ;; a deployment's run is the author's compute, as a page run is
+               (and name (not (meter-deployment! name :run (deployment-volume name))))
+               (not (setf (background-run-thread run)
+                          (ignore-errors
+                           (bt:make-thread #'(lambda () (run-background run function))
+                                           :name (format nil "prompt-lab background ~a: ~a"
+                                                         (background-run-owner run) label))))))
+              (progn (forget-background-run! run) nil)
+              (background-run-thread run)))))))
+
+(defmacro lab-background (label function)
+  "Start FUNCTION, of no arguments, on a thread of the lab's, for work the
+reply need not wait for: the session, deployment or replay this code is
+compiled in owns it.  Values: the thread, or nil when none may start now --
+*background-limit* runs already going, the deployment paused or gone --
+and the work then waits for a later call.  A run ends at
+*background-seconds*; one doing several jobs asks lab-background-stop?
+between them."
+  `(start-background-run ,(package-name *package*) ,label ,function))
+
+(defun lab-background-stop? ()
+  "True in a background run that is to end: its deployment taken down or
+deployed again, or its time spent.  A run doing several jobs asks between
+them and returns when it is true.  Nil outside a background run."
+  (let ((run *background-run*))
+    (and run (background-run-over? run) t)))
+
+(defun stop-background-runs! (session &key (grace *background-grace-seconds*))
+  "Ask SESSION's background runs to end (lab-background-stop?), then wait up
+to GRACE seconds for their threads; never destroys one.  Values: how many
+still run, each reported when GRACE was given (else the watch reports it)."
+  (let ((runs (bt:with-lock-held (*background-lock*)
+                (remove-if-not #'(lambda (run) (eq (background-run-session run) session)) *background-runs*))))
+    (dolist (run runs) (setf (background-run-stop? run) t))
+    (let ((until (+ (get-internal-real-time) (* grace internal-time-units-per-second))))
+      (loop while (and (some #'background-run-alive? runs) (< (get-internal-real-time) until))
+            do (sleep 0.1)))
+    (let ((left (remove-if-not #'background-run-alive? runs)))
+      (when (plusp grace)
+        (dolist (run left)
+          (setf (background-run-reported? run) t)
+          (background-report! "~a: ~a still runs ~d seconds after it was asked to stop."
+                              (background-run-owner run) (background-run-label run) grace)))
+      (length left))))
+
+;; THE WATCH.  Every *background-watch-seconds* it reports, once each, a run
+;; asked to stop that has not, a run past its budget (its deadline did not
+;; stop it), and a thread the lab did not start --
+;; not among the threads alive when the watch began, not named as the
+;; image's own (*background-quiet-thread-names*) -- that has lived through
+;; two looks.  It stops nothing.
+
+(defvar *background-watch-thread* nil)
+
+(defvar *background-baseline* nil
+  "The threads alive when the watch began: the image's own.")
+
+(defvar *background-seen* nil
+  "The threads the last look found that the lab did not start: an alist of
+thread -> whether it was reported.")
+
+(defun quiet-thread? (thread)
+  (let ((name (or (ignore-errors (bt:thread-name thread)) "")))
+    (some #'(lambda (quiet) (search quiet name :test #'char-equal)) *background-quiet-thread-names*)))
+
+(defun background-sweep! ()
+  "One look of the background watch (above).  Values: the reports it made."
+  (let* ((now (get-universal-time))
+         (runs (bt:with-lock-held (*background-lock*) (copy-list *background-runs*)))
+         (reports nil))
+    (flet ((report (&rest arguments) (push (apply #'background-report! arguments) reports)))
+      (dolist (run runs)
+        (let ((thread (background-run-thread run)))
+          (when (and thread (bt:thread-alive-p thread) (not (background-run-reported? run)))
+            (cond ((background-run-stop? run)
+                   (setf (background-run-reported? run) t)
+                   (report "~a: ~a was asked to stop and still runs." (background-run-owner run) (background-run-label run)))
+                  ((> (- now (background-run-started run)) (+ *background-seconds* *background-watch-seconds*))
+                   (setf (background-run-reported? run) t)
+                   (report "~a: ~a has run ~d seconds, past its budget of ~d: it went on after the deadline."
+                           (background-run-owner run) (background-run-label run)
+                           (- now (background-run-started run)) *background-seconds*))))))
+      (let* ((ours (mapcar #'background-run-thread runs))
+             (others (remove-if #'(lambda (thread)
+                                    (or (member thread ours) (member thread *background-baseline*)
+                                        (eq thread (bt:current-thread)) (quiet-thread? thread)))
+                                (bt:all-threads)))
+             (before *background-seen*))
+        (setf *background-seen*
+              (loop for thread in others
+                    for seen = (assoc thread before)
+                    collect (cons thread
+                                  (or (cdr seen)
+                                      (and seen
+                                           (progn (report "a thread the lab did not start, ~s, has run through two looks ~d seconds apart; background work goes through lab-background."
+                                                          (or (ignore-errors (bt:thread-name thread)) "") *background-watch-seconds*)
+                                                  t))))))))
+    (nreverse reports)))
+
+(defun start-background-watch! ()
+  "Start the background watch in a thread of its own; a no-op when one runs."
+  (unless (and *background-watch-thread* (bt:thread-alive-p *background-watch-thread*))
+    (setf *background-baseline* (bt:all-threads)
+          *background-watch-thread*
+          (bt:make-thread #'(lambda ()
+                              (loop (sleep *background-watch-seconds*)
+                                    (handler-case (background-sweep!)
+                                      ;; serious-condition, as every lab thread (agent.lisp)
+                                      (serious-condition (condition)
+                                        (format *error-output* "~&prompt-lab background watch: ~a~%" condition)))))
+                          :name "prompt-lab background watch")))
+  *background-watch-thread*)
 
 ;;
 ;; PUBLIC FILES.  An app's page may show some of its uploaded files to the

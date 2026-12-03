@@ -378,6 +378,8 @@ there until its author decides or its time runs out (closed.lisp)."
   (note-whole-refusal! session nil)
   (forget-prompt-tokens! session)
   (set-own-agent! session nil)
+  ;; its background runs asked to end, without a wait (deploy.lisp BACKGROUND WORK)
+  (stop-background-runs! session :grace 0)
   (let ((package (find-package (session-package-name session))))
     (when package (delete-package package)))
   (let ((directory (session-directory session)))
