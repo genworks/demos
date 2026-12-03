@@ -1471,6 +1471,15 @@ author's disk is shared by every session of theirs."
              (if (and (plusp (length text)) (char/= (char text (1- (length text))) #\Newline)) 1 0))
           (watch-sha256-hex text)))
 
+(defun model-size-refusal (model)
+  "Why MODEL, a deployment's model text, is refused: a sentence saying so,
+or nil for a string of 1 to *max-model-characters* characters."
+  (cond ((not (and (stringp model) (plusp (length model))))
+         "There is no model file to deploy.")
+        ((> (length model) *max-model-characters*)
+         (format nil "The model file is ~:d characters long, and a deployment takes at most ~:d."
+                 (length model) *max-model-characters*))))
+
 (defun cli-session (name address closed?)
   "The session the command line saves deployment NAME in: the one it had,
 or a new one that builds a web app (closed source when CLOSED?).  Values:
@@ -1508,8 +1517,10 @@ list: none); KEEP_FILES, or no FILES at all, keeps the deployment's own."
        (refuse req ent net.aserve:*response-unauthorized* "Send the command-line token as an Authorization: Bearer header."))
       ((not (deployment-name? name))
        (refuse req ent "Name the deployment: 3 to 40 lower-case letters, digits and hyphens, a letter first."))
-      ((not (and (stringp source) (< 0 (length source) 3000000)))
-       (refuse req ent "Send the model file's text, at most 3 MB."))
+      ((not (and (stringp source) (plusp (length source))))
+       (refuse req ent "Send the model file's text."))
+      ((model-size-refusal source)
+       (refuse req ent "~a" (model-size-refusal source)))
       ((not (defines-app? source))
        (refuse req ent "This file is not a web app: it has no (define-object app ...)."))
       (t
