@@ -2607,12 +2607,16 @@ loaded) its page too."
           ;; are written as the solids of their shapes; STL wherever it is
           ;; offered, as text (the solids' own) or as binary from Gendl's
           ;; mesh writer, whose 80-byte header says anything: a binary STL
-          ;; is told by its size, 84 bytes and 50 a triangle
+          ;; is told by its size, 84 bytes and 50 a triangle; OpenUSD where
+          ;; the image's Gendl has the writer, as text (.usda opens with its
+          ;; version line) and as a .usdz archive (a zip: PK, the layer's
+          ;; name in the first local header)
           (smoke "prompt-lab download door answers every format it offers"
                  (lambda ()
                    (let ((magic '(("pdf" . "%PDF") ("svg" . "<") ("png" . "PNG")
                                   ("step" . "ISO-10303") ("iges" . "S      1")
-                                  ("stl" . "facet normal"))))
+                                  ("stl" . "facet normal")
+                                  ("usda" . "#usda 1.0") ("usdz" . "scene.usda"))))
                      (dolist (offer (coerce (gethash "downloads" (json-of :get (door "config"))) 'list) t)
                        (let ((kind (gethash "format" offer)))
                          (multiple-value-bind (body status)
