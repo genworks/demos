@@ -2700,6 +2700,104 @@ loaded) its page too."
                                         unless ok collect label)))
                      (when failed (error "model size: ~{~a~^; ~}" failed))
                      t)))
+          ;; an app's work after its reply runs on the lab's threads
+          ;; (deploy.lisp BACKGROUND WORK): two at once, metered, ended by
+          ;; the deployment's drop within its grace and by the budget, an
+          ;; error ending only its run; the watch reports a thread the lab
+          ;; did not start once it lives through two looks
+          (smoke "prompt-lab runs an app's background work bounded, and ends it with its deployment"
+                 (lambda ()
+                   (let* ((name "ci-background")
+                          (package-name "PL-DEPLOYED-CI-BACKGROUND")
+                          (directory (format nil "/tmp/ci-background-~d/" (random 1000000)))
+                          (deployed-table (symbol-value (find-symbol "*DEPLOYED*" :prompt-lab)))
+                          (seconds (find-symbol "*BACKGROUND-SECONDS*" :prompt-lab))
+                          (budget (symbol-value seconds))
+                          (lock (bt:make-lock "ci background"))
+                          (stopped 0)
+                          (raw-done nil)
+                          (failed nil))
+                     (labels ((check (label ok) (unless ok (push label failed)))
+                              (deploy! ()
+                                (ensure-directories-exist directory)
+                                (setf (gethash name deployed-table)
+                                      (uiop:symbol-call :prompt-lab :make-session-internal
+                                                        :id name :package-name package-name :replay? t
+                                                        :owner "ci-owner" :directory directory)))
+                              (start (label function)
+                                (progv (list (find-symbol "*HOSTING-METER?*" :prompt-lab)) (list nil)
+                                  (uiop:symbol-call :prompt-lab :start-background-run package-name label function)))
+                              (stop? () (uiop:symbol-call :prompt-lab :lab-background-stop?))
+                              (alive? (thread) (and thread (bt:thread-alive-p thread)))
+                              (wait (test seconds)
+                                (loop repeat (* seconds 20) until (funcall test) do (sleep 0.05))
+                                (funcall test))
+                              (worker ()
+                                (loop until (stop?) do (sleep 0.05))
+                                (bt:with-lock-held (lock) (incf stopped))))
+                       (unwind-protect
+                            (progn
+                              ;; the app's call names the package its file compiles in
+                              (check "lab-background takes the compiling package"
+                                     (let ((*package* (find-package :gdl-user)))
+                                       (equal (second (macroexpand-1 (list (find-symbol "LAB-BACKGROUND" :prompt-lab) "x" 'f)))
+                                              (package-name (find-package :gdl-user)))))
+                              (check "lab-background-stop? is nil outside a run" (null (stop?)))
+                              (deploy!)
+                              (let* ((one (start "one" #'worker))
+                                     (two (start "two" #'worker))
+                                     (three (start "three" #'worker)))
+                                (check "a first run starts" (alive? one))
+                                (check "named after its deployment" (and one (search name (bt:thread-name one))))
+                                (check "a second starts" (alive? two))
+                                (check "a third refused at the limit" (null three))
+                                (sleep 0.3)
+                                (check "not asked to stop yet" (and (alive? one) (alive? two)))
+                                (let ((began (get-internal-real-time)))
+                                  (uiop:symbol-call :prompt-lab :drop-deployed! name)
+                                  (check "the drop waits less than its grace"
+                                         (< (- (get-internal-real-time) began) (* 3 internal-time-units-per-second))))
+                                (check "the drop ends both" (not (or (alive? one) (alive? two))))
+                                (check "both saw lab-background-stop?" (= stopped 2))
+                                (check "none starts once the deployment is gone" (null (start "four" #'worker))))
+                              ;; the budget, and an error, on a deployment again
+                              (deploy!)
+                              (setf (symbol-value seconds) 1)
+                              (let* ((caught nil)
+                                     (slow (start "slow" #'(lambda () (sleep 30))))
+                                     (catcher (start "catches" #'(lambda ()
+                                                                    (handler-case (sleep 30) (error () nil))
+                                                                    (loop until (stop?) do (sleep 0.05))
+                                                                    (setf caught t)))))
+                                (check "a run past its budget is stopped" (wait #'(lambda () (not (alive? slow))) 6))
+                                ;; the timeout is signalled from the lab's own handler,
+                                ;; past the run's: a run catching every error still ends
+                                (check "a run that catches every error still stops at its budget"
+                                       (and (wait #'(lambda () (not (alive? catcher))) 6) (not caught))))
+                              (setf (symbol-value seconds) budget)
+                              (let ((fails (start "fails" #'(lambda () (error "ci background failure")))))
+                                (check "an error ends only its run" (wait #'(lambda () (not (alive? fails))) 3))
+                                (check "an ended run is forgotten"
+                                       (wait #'(lambda ()
+                                                 (null (remove-if-not #'(lambda (run) (equal (uiop:symbol-call :prompt-lab :background-run-owner run) name))
+                                                                      (symbol-value (find-symbol "*BACKGROUND-RUNS*" :prompt-lab)))))
+                                             3)))
+                              ;; the watch: a thread of the app's own
+                              (let ((raw (bt:make-thread #'(lambda () (loop until raw-done do (sleep 0.05))) :name "ci raw thread")))
+                                (flet ((names-raw? (reports) (some #'(lambda (text) (search "ci raw thread" text)) reports)))
+                                  (check "the watch says nothing at its first look"
+                                         (not (names-raw? (uiop:symbol-call :prompt-lab :background-sweep!))))
+                                  (check "the watch reports it at its second"
+                                         (names-raw? (uiop:symbol-call :prompt-lab :background-sweep!)))
+                                  (check "and only once"
+                                         (not (names-raw? (uiop:symbol-call :prompt-lab :background-sweep!)))))
+                                (setf raw-done t)
+                                (wait #'(lambda () (not (alive? raw))) 2)))
+                         (setf (symbol-value seconds) budget raw-done t)
+                         (remhash name deployed-table)
+                         (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t :if-does-not-exist :ignore))))
+                     (when failed (error "background work: ~{~a~^; ~}" (reverse failed)))
+                     t)))
           ;; the OpenUSD a lab or an app hands out is the mesh alone, never
           ;; a solid's exact boundary representation: a probe type whose
           ;; lens writes the representation it was asked for; a model with

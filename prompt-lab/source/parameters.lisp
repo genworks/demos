@@ -775,6 +775,33 @@ command line's refuse a longer one by its size.  The body limits a proxy
 puts on those doors are sized from it: the model rides in a JSON body,
 escaped, at most about twice its length.")
 
+(defparameter *background-limit* 2
+  "Integer. Background runs (lab-background, deploy.lisp BACKGROUND WORK)
+one deployment or session may have at once.")
+
+(defparameter *background-seconds* 600
+  "Integer. Seconds one background run may take.  Past them the run is
+stopped as at any of the lab's deadlines: bt2:timeout signalled from the
+lab's own handler, past any the run set up, so a run that catches every
+error ends all the same.  lab-background-stop? answers true past them too.")
+
+(defparameter *background-grace-seconds* 5
+  "Integer. Seconds a deployment taken down or deployed again waits for its
+background runs to end once they are asked to (lab-background-stop?),
+before it goes on and reports those still running.  No thread is
+destroyed.")
+
+(defparameter *background-watch-seconds* 120
+  "Integer. How often the background watch looks at the lab's threads.  A
+thread the lab did not start is reported once it has lived through two
+looks.")
+
+(defparameter *background-quiet-thread-names*
+  '("prompt-lab" "aserve" "swank" "slime" "lisply" "gwl" "listener"
+    "initial" "reaper" "sweeper" "finaliz")
+  "List of strings. Thread names (substrings, any case) the background watch
+takes for the image's own and never reports.")
+
 (defparameter *deployment-payments?* nil
   "Boolean. Whether a deployed model's priced downloads are sold on its
 page: a file's toll opened at the gate through the same doors as a web

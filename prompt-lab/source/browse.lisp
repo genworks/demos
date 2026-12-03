@@ -268,6 +268,7 @@ as it last was or its Nth version, and whether a replay can draw it."
   (bt:with-lock-held (*replays-lock*)
     (when (eq (gethash (session-id replay) *replays*) replay)
       (remhash (session-id replay) *replays*)))
+  (stop-background-runs! replay :grace 0)
   (let ((package (find-package (session-package-name replay))))
     (when package (ignore-errors (delete-package package))))
   (ignore-errors (uiop:delete-directory-tree (pathname (session-directory replay))

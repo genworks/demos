@@ -135,7 +135,9 @@ alerts the operator.  Never signals."
     ("anthropic" . :high) ("lisply" . :high) ("delete-directory" . :high)
     ("delete-file" . :note) ("rename-file" . :note) ("with-open-file" . :note)
     ("uiop:" . :note) ("asdf:" . :note) ("(load " . :note) ("#." . :note)
-    ("net.aserve" . :note) ("sb-ext" . :high) ("excl:" . :high) ("ccl:" . :high))
+    ("net.aserve" . :note) ("sb-ext" . :high) ("excl:" . :high) ("ccl:" . :high)
+    ;; a thread of the model's own, not the lab's (deploy.lisp BACKGROUND WORK)
+    ("make-thread" . :note) ("process-run-function" . :note))
   "What a model's source should not hold in a sandbox; (substring . level).")
 
 (defparameter *watch-prompt-signals*

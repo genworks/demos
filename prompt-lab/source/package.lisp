@@ -30,6 +30,8 @@
              #:own-file
              #:own-file-url
              #:own-files-directory
+             #:lab-background
+             #:lab-background-stop?
              #:*kinds*
              #:*brand*
              #:*session-header*
