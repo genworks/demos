@@ -2028,7 +2028,10 @@ again until the deployment is deployed anew."
 (defun respond-deployment (req ent text &key (response net.aserve:*response-ok*) (type "text/plain; charset=utf-8")
                                     attachment)
   (net.aserve:with-http-response (req ent :response response :content-type type)
-    (setf (net.aserve:reply-header-slot-value req :cache-control) "no-store")
+    (setf (net.aserve:reply-header-slot-value req :cache-control) "no-store"
+          ;; an author's text is served as the type named here, never as a
+          ;; page a browser guessed from its bytes
+          (net.aserve:reply-header-slot-value req :x-content-type-options) "nosniff")
     (when attachment
       (setf (net.aserve:reply-header-slot-value req :content-disposition)
             (format nil "attachment; filename=\"~a\"" attachment)))
@@ -2203,35 +2206,36 @@ set at load), for the source page.")
 
 (setq *loaded-commits* (ignore-errors (component-commits)))
 
-(defun source-page (name record)
-  "The source page of open deployment NAME (RECORD): every component with
-its commit, the model file inline, and the model file as a download."
+(defun deployment-source-package (name)
+  "The live package of open deployment NAME, built when it is not running
+(ensure-deployed, the author's compute as at the deployment's own door);
+nil for a stopped deployment and for one that no longer builds.  Only a
+copy ensure-deployed answers for is read: a package a failed or unfinished
+build left behind is not the deployment."
+  (let ((deployed (and (not (deployment-stopped? name)) (ensure-deployed name))))
+    (and deployed (find-package (session-package-name deployed)))))
+
+(defun source-page (name record &key view file-param symbol-param)
+  "The dual-mode source browser page of open deployment NAME (RECORD)."
   (let* ((file (merge-pathnames "model.lisp" (deployment-directory name)))
          (body (file-model-body file))
-         (title (format nil "Source of ~a" (gethash "title" record))))
-    (with-lhtml-string ()
-      (:html (:head (:meta :charset "utf-8")
-                    (:meta :name "viewport" :content "width=device-width, initial-scale=1")
-                    (:link :rel "icon" :href *deployed-favicon*)
-                    (:title (esc title)))
-             (:body :style "font-family: system-ui, sans-serif; max-width: 52rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5"
-                    (:h1 :style "font-size: 1.4rem" (esc title))
-                    (:p "This application is free software under the GNU Affero General Public License, version 3 or later.  Its complete source is the model file below and the components it runs on, each at the version listed.")
-                    (:ul
-                     (:li "The model file: "
-                          (:a :href (format nil "~a/source?download=model" (deployment-path name)) (esc (format nil "~a.lisp" name)))
-                          (fmt " (SHA-256 ~a)" (or (watch-sha256-hex body) "not computed")))
-                     (dolist (c *loaded-commits*)
-                       (htm (:li (esc (getf c :label))
-                                 (when (getf c :repository)
-                                   (htm ": " (:a :href (getf c :repository) (esc (getf c :repository)))))
-                                 (cond ((getf c :commit) (htm ", commit " (esc (getf c :commit))))
-                                       ((getf c :build) (htm (fmt ", build ~a (this image records no commit)" (getf c :build))))
-                                       (t (htm ", version not recorded in this image")))))))
-                    (:h2 :style "font-size: 1.1rem" "The model file")
-                    (:pre :style "white-space: pre-wrap; font-size: .85rem; background: #f3f4f6; padding: .6rem; border-radius: 4px"
-                          (esc body))
-                    (:p (:a :href (deployment-url name) "Back to the application")))))))
+         (title (gethash "title" record))
+         (kind (gethash "kind" record))
+         (symbols-view? (string-equal (or view "") "symbols"))
+         (package (and symbols-view? (deployment-source-package name))))
+    (render-source-browser-page
+     :name name
+     :title title
+     :body body
+     :sha256 (watch-sha256-hex body)
+     :commits *loaded-commits*
+     :back-url (deployment-url name)
+     :base-path (format nil "~a/source" (deployment-path name))
+     :kind kind
+     :package package
+     :view view
+     :file-param file-param
+     :symbol-param symbol-param)))
 
 (defun deployed-door (req ent)
   "GET <prefix>/d/<name>: the deployment, for whoever may use it -- a web
@@ -2264,8 +2268,29 @@ the same functions as <prefix>/<door>, under the deployment's address
                                               (gethash "title" record) (deployment-url name)
                                               (file-model-body (merge-pathnames "model.lisp" (deployment-directory name))))
                                       :attachment (format nil "~a.lisp" name)))
-                 ;; the Corresponding Source: every component with its commit (ruling 95)
-                 (t (respond-deployment req ent (source-page name record) :type "text/html; charset=utf-8"))))
+                 ;; raw virtual module / .asd file (strictly whitelist-checked against parsed files)
+                 ((and (query-value req "file")
+                       (member (query-value req "raw") '("1" "true" "yes") :test #'string-equal))
+                  (let* ((relpath (query-value req "file"))
+                         (body (file-model-body (merge-pathnames "model.lisp" (deployment-directory name))))
+                         (parsed (parse-deployment-files name body
+                                                         :title (gethash "title" record)
+                                                         :kind (gethash "kind" record)))
+                         (content (lookup-deployment-virtual-file parsed relpath)))
+                    (if content
+                        (let ((dl? (member (query-value req "download") '("1" "true" "yes") :test #'string-equal))
+                              (slash (position #\/ relpath :from-end t)))
+                          (respond-deployment req ent content
+                                              :type "text/plain; charset=utf-8"
+                                              :attachment (when dl? (if slash (subseq relpath (1+ slash)) relpath))))
+                        (respond-deployment req ent "File not found." :response net.aserve:*response-not-found*))))
+                 ;; the dual-mode source browser: System & Files + Symbols From Memory
+                 (t (respond-deployment req ent
+                                        (source-page name record
+                                                     :view (query-value req "view")
+                                                     :file-param (query-value req "file")
+                                                     :symbol-param (query-value req "symbol"))
+                                        :type "text/html; charset=utf-8"))))
           ;; a problem with the page, the payment or the author: the way
           ;; to the house, named here and nowhere on the page itself
           ((equal what "report")
