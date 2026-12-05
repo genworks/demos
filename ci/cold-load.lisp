@@ -2759,7 +2759,7 @@ loaded) its page too."
           ;; private front's deploy door and the command line's)
           (smoke "prompt-lab refuses a model file past the deployment limit, naming its size"
                  (lambda ()
-                   (let* ((max (symbol-value (find-symbol "*MAX-MODEL-CHARACTERS*" :prompt-lab)))
+                   (let* ((max (symbol-value (find-symbol (string '#:*max-model-characters*) :prompt-lab)))
                           (why (lambda (model) (uiop:symbol-call :prompt-lab :model-size-refusal model)))
                           (over (funcall why (make-string (1+ max) :initial-element #\a)))
                           (failed (loop for (label ok) on
@@ -2784,8 +2784,8 @@ loaded) its page too."
                    (let* ((name "ci-background")
                           (package-name "PL-DEPLOYED-CI-BACKGROUND")
                           (directory (format nil "/tmp/ci-background-~d/" (random 1000000)))
-                          (deployed-table (symbol-value (find-symbol "*DEPLOYED*" :prompt-lab)))
-                          (seconds (find-symbol "*BACKGROUND-SECONDS*" :prompt-lab))
+                          (deployed-table (symbol-value (find-symbol (string '#:*deployed*) :prompt-lab)))
+                          (seconds (find-symbol (string '#:*background-seconds*) :prompt-lab))
                           (budget (symbol-value seconds))
                           (lock (bt:make-lock "ci background"))
                           (stopped 0)
@@ -2799,7 +2799,7 @@ loaded) its page too."
                                                         :id name :package-name package-name :replay? t
                                                         :owner "ci-owner" :directory directory)))
                               (start (label function)
-                                (progv (list (find-symbol "*HOSTING-METER?*" :prompt-lab)) (list nil)
+                                (progv (list (find-symbol (string '#:*hosting-meter?*) :prompt-lab)) (list nil)
                                   (uiop:symbol-call :prompt-lab :start-background-run package-name label function)))
                               (stop? () (uiop:symbol-call :prompt-lab :lab-background-stop?))
                               (alive? (thread) (and thread (bt:thread-alive-p thread)))
@@ -2814,7 +2814,7 @@ loaded) its page too."
                               ;; the app's call names the package its file compiles in
                               (check "lab-background takes the compiling package"
                                      (let ((*package* (find-package :gdl-user)))
-                                       (equal (second (macroexpand-1 (list (find-symbol "LAB-BACKGROUND" :prompt-lab) "x" 'f)))
+                                       (equal (second (macroexpand-1 (list (find-symbol (string '#:lab-background) :prompt-lab) "x" 'f)))
                                               (package-name (find-package :gdl-user)))))
                               (check "lab-background-stop? is nil outside a run" (null (stop?)))
                               (deploy!)
@@ -2854,7 +2854,7 @@ loaded) its page too."
                                 (check "an ended run is forgotten"
                                        (wait #'(lambda ()
                                                  (null (remove-if-not #'(lambda (run) (equal (uiop:symbol-call :prompt-lab :background-run-owner run) name))
-                                                                      (symbol-value (find-symbol "*BACKGROUND-RUNS*" :prompt-lab)))))
+                                                                      (symbol-value (find-symbol (string '#:*background-runs*) :prompt-lab)))))
                                              3)))
                               ;; the watch: a thread of the app's own
                               (let ((raw (bt:make-thread #'(lambda () (loop until raw-done do (sleep 0.05))) :name "ci raw thread")))
