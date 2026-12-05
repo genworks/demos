@@ -1133,6 +1133,15 @@ session, deployment or replay this code is compiled in."
 ;; watch reports, and only reports, runs that outlive their budget or their
 ;; deployment, and threads the lab did not start.
 ;;
+;; WAITING.  A run that waits in a loop sleeps a tenth of a second or more a
+;; turn.  Allegro CL without SMP (a Genworks GDL image built so) returns at
+;; once from a sleep of 75 ms or less and switches to no other thread, so a
+;; loop of such sleeps lets nothing else in the image run -- not the web
+;; server, not the timer of the run's own deadline -- for as long as it
+;; goes round.  lab-background-stop? yields: a run that asks it in that loop
+;; holds nothing up, and ends when it is asked to or its time is spent.  One
+;; that never asks is not stopped on that engine.
+;;
 
 (defstruct (background-run (:constructor make-background-run (session owner label)))
   "One background run: the session or deployment whose code started it
@@ -1227,15 +1236,20 @@ compiled in owns it.  Values: the thread, or nil when none may start now --
 *background-limit* runs already going, the deployment paused or gone --
 and the work then waits for a later call.  A run ends at
 *background-seconds*; one doing several jobs asks lab-background-stop?
-between them."
+between them, and one that waits in a loop sleeps a tenth of a second or
+more a turn (BACKGROUND WORK, above: WAITING)."
   `(start-background-run ,(package-name *package*) ,label ,function))
 
 (defun lab-background-stop? ()
   "True in a background run that is to end: its deployment taken down or
 deployed again, or its time spent.  A run doing several jobs asks between
-them and returns when it is true.  Nil outside a background run."
+them and returns when it is true.  Nil outside a background run.  Asking
+also gives the lab's other threads their turn."
   (let ((run *background-run*))
-    (and run (background-run-over? run) t)))
+    (when run
+      ;; the lab's other threads get their turn (WAITING, above)
+      (bt:thread-yield)
+      (and (background-run-over? run) t))))
 
 (defun stop-background-runs! (session &key (grace *background-grace-seconds*))
   "Ask SESSION's background runs to end (lab-background-stop?), then wait up

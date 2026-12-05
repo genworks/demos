@@ -2842,6 +2842,20 @@ loaded) its page too."
                                 (check "the drop ends both" (not (or (alive? one) (alive? two))))
                                 (check "both saw lab-background-stop?" (= stopped 2))
                                 (check "none starts once the deployment is gone" (null (start "four" #'worker))))
+                              ;; a run that asks lab-background-stop? in a loop with no
+                              ;; nap between: the asking gives the lab's other threads
+                              ;; their turn.  Where threads take turns (Allegro without
+                              ;; SMP) nothing else would for two seconds, the engine's
+                              ;; own time slice
+                              (deploy!)
+                              (let* ((began (get-internal-real-time))
+                                     (eager (start "eager" #'(lambda () (loop until (stop?))))))
+                                (sleep 0.3)
+                                (check "a run that asks with no nap holds no other thread up"
+                                       (and (alive? eager)
+                                            (< (- (get-internal-real-time) began) internal-time-units-per-second)))
+                                (uiop:symbol-call :prompt-lab :drop-deployed! name)
+                                (check "and it ends with its deployment" (not (alive? eager))))
                               ;; the budget, and an error, on a deployment again
                               (deploy!)
                               (setf (symbol-value seconds) 1)
