@@ -160,11 +160,14 @@ day (*external-agent?* :authors): a build is a few dozen.")
   "Integer or nil. Sessions one visitor address may open in a UTC day
 (an IPv6 address counts by its /64); nil for no limit.  One more than
 four: a first prompt sent to the sibling lab (routing.lisp) has opened
-a session in each.")
+a session in each.  A session whose requests have all failed on the
+house's side is given back (give-back-house-failure!, page.lisp).")
 
 (defparameter *max-prompts-per-address* 12
   "Integer or nil. Prompts one visitor address may run in a UTC day, across
-its sessions; nil for no limit.  Two full sessions' worth.")
+its sessions; nil for no limit.  Two full sessions' worth.  A prompt that
+failed on the house's side before anything was booked is given back
+(run-prompt, agent.lisp).")
 
 (defparameter *max-automated-prompts-per-day* 24
   "Integer or nil. Prompts a UTC day the lab takes WITHOUT the human check,

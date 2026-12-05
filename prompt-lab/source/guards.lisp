@@ -107,6 +107,17 @@ one allocation."
       (setf (gethash key *address-counts*) record)
       (getf record kind))))
 
+(defun uncount-address! (address kind day)
+  "Give back one KIND counted for ADDRESS on DAY (a day-key): a count the
+house's own failure cost the visitor (give-back-house-failure!, page.lisp).
+Nothing when the record is another day's or the count is already 0.  The
+count left, or nil when nothing was given back."
+  (bt:with-lock-held (*address-lock*)
+    (let ((record (gethash (address-key address) *address-counts*)))
+      (when (and record (equal (getf record :day) day)
+                 (plusp (or (getf record kind) 0)))
+        (decf (getf record kind))))))
+
 
 ;;
 ;; THE HOUSE'S DOORS.  A door the house alone uses -- house/cli-token,

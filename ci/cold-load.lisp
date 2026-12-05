@@ -2601,6 +2601,80 @@ loaded) its page too."
                               (error "a prompt that says to stay was sent away"))
                             t)
                        (setf (symbol-value sibling) kept)))))
+          ;; THE HOUSE'S FAILURES ARE NOT THE VISITOR'S (2026-12-05): a prompt
+          ;; whose call the gate never answered, or answered 401 or 5xx,
+          ;; before anything was booked is given back -- the address's prompt
+          ;; for the day, the session's own, and the session's opening while
+          ;; the model has never answered in it; a refusal of the visitor's
+          ;; own, or a failure after tokens were booked, still counts.  An
+          ;; address of its own, so the door's caps for the others are not
+          ;; touched
+          (smoke "prompt-lab gives back a prompt and a session the house's failure cost, and only those"
+                 (lambda ()
+                   (let* ((address "198.51.100.7")
+                          (api-fn (lab '#:call-messages-api))
+                          (saved-api (fdefinition api-fn))
+                          (opened nil))
+                     (labels ((count-of (kind) (uiop:symbol-call :prompt-lab :address-count address kind))
+                              (open-one ()
+                                (let ((s (uiop:symbol-call :prompt-lab :open-session! address)))
+                                  (unless s (error "no session opened"))
+                                  (push s opened)
+                                  s))
+                              (used (s) (uiop:symbol-call :prompt-lab :prompts-used s))
+                              (prompt (s)
+                                (let ((started (uiop:symbol-call :prompt-lab :begin-prompt! s "a plate" address nil :accepted t)))
+                                  (unless (eq started :started) (error "the prompt did not start: ~s" started))
+                                  ;; its thread, give-back and all, to its end
+                                  (let ((name (format nil "prompt-lab ~a" (funcall (lab '#:session-id) s))))
+                                    (loop repeat 80
+                                          while (find name (bt:all-threads) :key #'bt:thread-name :test #'equal)
+                                          do (sleep 0.25)))))
+                              (expect (what got want)
+                                (unless (eql got want) (error "~a: ~s, not ~s" what got want)))
+                              (answer (status type &optional usage)
+                                (setf (fdefinition api-fn)
+                                      (lambda (s)
+                                        (when usage (uiop:symbol-call :prompt-lab :add-usage s usage))
+                                        (values (table "type" "error" "error" (table "type" type "message" "a stand-in"))
+                                                status)))))
+                       (unwind-protect
+                            (let ((first (open-one)))
+                              (expect "sessions after one opened" (count-of :sessions) 1)
+                              ;; the gate's key went stale: 401 before the model said a word
+                              (answer 401 "authentication_error")
+                              (prompt first)
+                              (expect "prompts after the house's 401" (count-of :prompts) 0)
+                              (expect "sessions after the house's 401" (count-of :sessions) 0)
+                              (expect "the session's prompts after the house's 401" (used first) 0)
+                              ;; the visitor's own: the gate refuses the key's allowance
+                              (answer 403 "permission_error")
+                              (prompt first)
+                              (expect "prompts after the visitor's 403" (count-of :prompts) 1)
+                              (expect "the session's prompts after the visitor's 403" (used first) 1)
+                              ;; the house failed, but after tokens were booked: it counts
+                              (answer 503 "api_error" (table "input_tokens" 1000 "output_tokens" 10))
+                              (prompt first)
+                              (expect "prompts after a 503 with tokens booked" (count-of :prompts) 2)
+                              (expect "the session's prompts after a 503 with tokens booked" (used first) 2)
+                              ;; a second session; the gate not there at all (the real call, to
+                              ;; a port nothing answers): given back, its opening too, once
+                              (setf (fdefinition api-fn) saved-api)
+                              (let ((second (open-one)))
+                                (expect "sessions after a second opened" (count-of :sessions) 1)
+                                (prompt second)
+                                (expect "prompts after no answer" (count-of :prompts) 2)
+                                (expect "sessions after no answer" (count-of :sessions) 0)
+                                (expect "the second session's prompts after no answer" (used second) 0)
+                                (answer 500 "api_error")
+                                (prompt second)
+                                (expect "prompts after a 500" (count-of :prompts) 2)
+                                (expect "sessions given back only once" (count-of :sessions) 0))
+                              t)
+                         (setf (fdefinition api-fn) saved-api)
+                         ;; the funnel's tally of these, given back: later smokes count exactly
+                         (uiop:symbol-call :prompt-lab :funnel-count! "prompts" -5)
+                         (dolist (s opened) (ignore-errors (uiop:symbol-call :prompt-lab :delete-session s))))))))
           ;; the model as files (export.lisp): every format the config
           ;; door offers answers a file that starts as its kind does --
           ;; STEP and IGES on Genworks GDL, where the box and the cylinder
