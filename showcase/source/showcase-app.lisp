@@ -721,7 +721,7 @@ derived engineering readouts, STL/OpenUSD downloads, and live source code panes.
         (:div :class "max-w-7xl mx-auto p-6"
           (:div :class "mb-4 flex flex-wrap items-center justify-between gap-4"
             (:div :class "flex items-center gap-4"
-              (:a :href "/gallery/"
+              (:a :href (format nil "/gallery/#exhibit-~a" slug)
                   :class "text-sm font-medium text-indigo-600 hover:text-indigo-500"
                   "← Back to Gallery")
               (when gwl:*developing?*
