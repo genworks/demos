@@ -2803,11 +2803,18 @@ loaded) its page too."
                                   (uiop:symbol-call :prompt-lab :start-background-run package-name label function)))
                               (stop? () (uiop:symbol-call :prompt-lab :lab-background-stop?))
                               (alive? (thread) (and thread (bt:thread-alive-p thread)))
+                              ;; every loop here that waits naps a tenth of a
+                              ;; second.  Allegro CL without SMP (the Genworks GDL
+                              ;; image) returns at once from a sleep of 75 ms or
+                              ;; less and switches to no other thread, so a loop
+                              ;; napping 0.05 s there neither waits nor lets the
+                              ;; thread it waits for run
+                              (nap () (sleep 0.1))
                               (wait (test seconds)
-                                (loop repeat (* seconds 20) until (funcall test) do (sleep 0.05))
+                                (loop repeat (* seconds 10) until (funcall test) do (nap))
                                 (funcall test))
                               (worker ()
-                                (loop until (stop?) do (sleep 0.05))
+                                (loop until (stop?) do (nap))
                                 (bt:with-lock-held (lock) (incf stopped))))
                        (unwind-protect
                             (progn
@@ -2841,7 +2848,7 @@ loaded) its page too."
                                      (slow (start "slow" #'(lambda () (sleep 30))))
                                      (catcher (start "catches" #'(lambda ()
                                                                     (handler-case (sleep 30) (error () nil))
-                                                                    (loop until (stop?) do (sleep 0.05))
+                                                                    (loop until (stop?) do (nap))
                                                                     (setf caught t)))))
                                 (check "a run past its budget is stopped" (wait #'(lambda () (not (alive? slow))) 6))
                                 ;; the timeout is signalled from the lab's own handler,
@@ -2857,7 +2864,7 @@ loaded) its page too."
                                                                       (symbol-value (find-symbol (string '#:*background-runs*) :prompt-lab)))))
                                              3)))
                               ;; the watch: a thread of the app's own
-                              (let ((raw (bt:make-thread #'(lambda () (loop until raw-done do (sleep 0.05))) :name "ci raw thread")))
+                              (let ((raw (bt:make-thread #'(lambda () (loop until raw-done do (nap))) :name "ci raw thread")))
                                 (flet ((names-raw? (reports) (some #'(lambda (text) (search "ci raw thread" text)) reports)))
                                   (check "the watch says nothing at its first look"
                                          (not (names-raw? (uiop:symbol-call :prompt-lab :background-sweep!))))
