@@ -801,7 +801,10 @@ looks.")
 
 (defparameter *background-quiet-thread-names*
   '("prompt-lab" "aserve" "swank" "slime" "lisply" "gwl" "listener"
-    "initial" "reaper" "sweeper" "finaliz")
+    "initial" "reaper" "sweeper" "finaliz"
+    ;; the timer thread of a deadline (tools.lisp) where the timer is
+    ;; Gendl's: a background run's lives as long as the run does
+    "glisp deadline")
   "List of strings. Thread names (substrings, any case) the background watch
 takes for the image's own and never reports.")
 

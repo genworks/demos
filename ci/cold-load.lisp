@@ -2778,7 +2778,8 @@ loaded) its page too."
           ;; (deploy.lisp BACKGROUND WORK): two at once, metered, ended by
           ;; the deployment's drop within its grace and by the budget, an
           ;; error ending only its run; the watch reports a thread the lab
-          ;; did not start once it lives through two looks
+          ;; did not start once it lives through two looks, and never the
+          ;; timer thread of a run's own deadline
           (smoke "prompt-lab runs an app's background work bounded, and ends it with its deployment"
                  (lambda ()
                    (let* ((name "ci-background")
@@ -2863,18 +2864,28 @@ loaded) its page too."
                                                  (null (remove-if-not #'(lambda (run) (equal (uiop:symbol-call :prompt-lab :background-run-owner run) name))
                                                                       (symbol-value (find-symbol (string '#:*background-runs*) :prompt-lab)))))
                                              3)))
-                              ;; the watch: a thread of the app's own
-                              (let ((raw (bt:make-thread #'(lambda () (loop until raw-done do (nap))) :name "ci raw thread")))
-                                (flet ((names-raw? (reports) (some #'(lambda (text) (search "ci raw thread" text)) reports)))
-                                  (check "the watch says nothing at its first look"
-                                         (not (names-raw? (uiop:symbol-call :prompt-lab :background-sweep!))))
-                                  (check "the watch reports it at its second"
-                                         (names-raw? (uiop:symbol-call :prompt-lab :background-sweep!)))
-                                  (check "and only once"
-                                         (not (names-raw? (uiop:symbol-call :prompt-lab :background-sweep!)))))
+                              ;; the watch: a thread of the app's own is reported; the
+                              ;; timer thread of a run's deadline, alive through the
+                              ;; same looks, is the lab's own and is not
+                              (let* ((going nil)
+                                     (watched (start "watched" #'(lambda () (setf going t) (worker))))
+                                     (raw (bt:make-thread #'(lambda () (loop until raw-done do (nap))) :name "ci raw thread")))
+                                (check "a run is going while the watch looks" (and (wait #'(lambda () going) 3) (alive? watched)))
+                                (flet ((names? (name reports) (some #'(lambda (text) (search name text)) reports))
+                                       (look () (uiop:symbol-call :prompt-lab :background-sweep!)))
+                                  (let ((looks (list (look) (look) (look))))
+                                    (check "the watch says nothing at its first look" (not (names? "ci raw thread" (first looks))))
+                                    (check "the watch reports it at its second" (names? "ci raw thread" (second looks)))
+                                    (check "and only once" (not (names? "ci raw thread" (third looks))))
+                                    (check "the watch takes a run's deadline timer for the lab's own"
+                                           (notany #'(lambda (reports) (names? "deadline" reports)) looks))))
                                 (setf raw-done t)
+                                (uiop:symbol-call :prompt-lab :drop-deployed! name)
+                                (check "the run the watch saw ends with its deployment" (not (alive? watched)))
                                 (wait #'(lambda () (not (alive? raw))) 2)))
                          (setf (symbol-value seconds) budget raw-done t)
+                         ;; a run still going, had a check above signalled, is asked to end
+                         (ignore-errors (uiop:symbol-call :prompt-lab :drop-deployed! name))
                          (remhash name deployed-table)
                          (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t :if-does-not-exist :ignore))))
                      (when failed (error "background work: ~{~a~^; ~}" (reverse failed)))
