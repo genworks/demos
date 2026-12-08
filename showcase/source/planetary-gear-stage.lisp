@@ -41,7 +41,7 @@ assembly condition (zs + zr) divisible by PLANETS, and planet clearance."
                 (setq best (list zs zp zr) best-score score)))))))
     (or best (list 18 27 72))))
 
-(defun gear-outline-points (z m alpha internal? cx cy rot z0 &key (n 5) (backlash (* 0.1 m)))
+(defun gear-outline-points (z m alpha internal? cx cy rot z0 &key (n 2) (backlash (* 0.1 m)))
   "Closed polygon of an involute gear profile in the plane Z = Z0."
   (let* ((alpha (* alpha (/ pi 180)))
          (r (/ (* m z) 2d0))
@@ -77,24 +77,96 @@ assembly condition (zs + zr) divisible by PLANETS, and planet clearance."
    (center (make-point (the x) (the y) (/ (+ (the z-top) (the z-bottom)) 2)))
    (orientation (alignment :rear (make-vector 0 0 1)))))
 
-(define-object spur-gear-solid (subtracted-solid)
+(defun annular-gear-mesh-data (cx cy face-width pts &key inner-radius outer-radius)
+  "Build a watertight annular prism mesh (values vertices triangles) between
+CCW polygon PTS and a concentric circle of INNER-RADIUS or OUTER-RADIUS."
+  (let* ((ring (if (and (> (length pts) 1)
+                        (< (abs (- (get-x (first pts)) (get-x (car (last pts))))) 1d-9)
+                        (< (abs (- (get-y (first pts)) (get-y (car (last pts))))) 1d-9))
+                   (butlast pts)
+                   pts))
+         (m (length ring))
+         (target-r (or inner-radius outer-radius))
+         (cpts '())
+         (cidx (make-array m))
+         (prev-ang nil))
+    (loop for p in ring
+          for i from 0
+          for ang = (atan (- (get-y p) cy) (- (get-x p) cx)) do
+            (when (or (null prev-ang) (> (abs (- ang prev-ang)) 1d-7))
+              (push (make-point (+ cx (* target-r (cos ang)))
+                                (+ cy (* target-r (sin ang)))
+                                0d0)
+                    cpts)
+              (setq prev-ang ang))
+            (setf (aref cidx i) (1- (length cpts))))
+    (setq cpts (nreverse cpts))
+    (let* ((k (length cpts))
+           (verts (make-array (* 2 (+ m k))))
+           (tris '())
+           (fw (float face-width 1d0)))
+      (flet ((p-bot (i) i)
+             (p-top (i) (+ m i))
+             (c-bot (j) (+ (* 2 m) j))
+             (c-top (j) (+ (* 2 m) k j)))
+        (loop for p in ring
+              for i from 0 do
+                (setf (aref verts (p-bot i)) (make-point (get-x p) (get-y p) 0d0)
+                      (aref verts (p-top i)) (make-point (get-x p) (get-y p) fw)))
+        (loop for q in cpts
+              for j from 0 do
+                (setf (aref verts (c-bot j)) (make-point (get-x q) (get-y q) 0d0)
+                      (aref verts (c-top j)) (make-point (get-x q) (get-y q) fw)))
+        (dotimes (i m)
+          (let* ((i2 (mod (1+ i) m))
+                 (k1 (aref cidx i))
+                 (k2 (aref cidx i2)))
+            (cond
+              (inner-radius
+               (push (list (p-bot i) (p-bot i2) (p-top i2)) tris)
+               (push (list (p-bot i) (p-top i2) (p-top i)) tris)
+               (cond
+                 ((/= k1 k2)
+                  (push (list (c-bot k1) (c-top k2) (c-bot k2)) tris)
+                  (push (list (c-bot k1) (c-top k1) (c-top k2)) tris)
+                  (push (list (c-top k1) (p-top i) (p-top i2)) tris)
+                  (push (list (c-top k1) (p-top i2) (c-top k2)) tris)
+                  (push (list (c-bot k1) (p-bot i2) (p-bot i)) tris)
+                  (push (list (c-bot k1) (c-bot k2) (p-bot i2)) tris))
+                 (t
+                  (push (list (c-top k1) (p-top i) (p-top i2)) tris)
+                  (push (list (c-bot k1) (p-bot i2) (p-bot i)) tris))))
+              (t
+               (push (list (p-bot i) (p-top i2) (p-bot i2)) tris)
+               (push (list (p-bot i) (p-top i) (p-top i2)) tris)
+               (cond
+                 ((/= k1 k2)
+                  (push (list (c-bot k1) (c-bot k2) (c-top k2)) tris)
+                  (push (list (c-bot k1) (c-top k2) (c-top k1)) tris)
+                  (push (list (p-top i) (c-top k1) (c-top k2)) tris)
+                  (push (list (p-top i) (c-top k2) (p-top i2)) tris)
+                  (push (list (p-bot i) (c-bot k2) (c-bot k1)) tris)
+                  (push (list (p-bot i) (p-bot i2) (c-bot k2)) tris))
+                 (t
+                  (push (list (p-top i) (c-top k1) (p-top i2)) tris)
+                  (push (list (p-bot i) (p-bot i2) (c-bot k1)) tris))))))))
+      (values verts (coerce (nreverse tris) 'vector)))))
+
+(define-object spur-gear-solid (geom-base:mesh-solid)
   :input-slots (teeth module pressure-angle face-width x y rot bore-radius)
   :computed-slots
-  ((brep (the blank))
-   (other-brep (the bore)))
-  :hidden-objects
-  ((outline :type 'b-spline-curve :degree 1
-            :control-points (gear-outline-points (the teeth) (the module)
-                                                 (the pressure-angle) nil
-                                                 (the x) (the y) (the rot) 0d0))
-   (blank :type 'extruded-solid :profile (the outline)
-          :axis-vector (make-vector 0 0 1) :distance (the face-width))
-   (bore :type 'z-cylinder :x (the x) :y (the y)
-         :z-bottom -1 :z-top (+ (the face-width) 1)
-         :radius (the bore-radius))))
+  ((crease-angle 0.55d0)
+   (mesh-data
+    (let ((pts (gear-outline-points (the teeth) (the module) (the pressure-angle)
+                                    nil (the x) (the y) (the rot) 0d0 :n 2)))
+      (multiple-value-list
+       (annular-gear-mesh-data (the x) (the y) (the face-width) pts
+                               :inner-radius (the bore-radius)))))
+   (vertices (first (the mesh-data)))
+   (triangles (second (the mesh-data)))))
 
-(defun internal-tooth-points (z m alpha ang &key (n 4) (backlash (* 0.1 m)))
-  "Closed involute profile of a single internal ring-gear tooth centered at ANG."
+(defun internal-gear-outline-points (z m alpha rot &key (n 2) (backlash (* 0.1 m)))
+  "Closed involute bore polygon of an internal ring gear centered at the origin."
   (let* ((alpha (* alpha (/ pi 180)))
          (r (/ (* m z) 2d0))
          (rb (* r (cos alpha)))
@@ -108,41 +180,28 @@ assembly condition (zs + zr) divisible by PLANETS, and planet clearance."
          (psi (lambda (rho)
                 (let* ((rho (max rho rb))
                        (phi (acos (min 1d0 (/ rb rho))))
-                       ;; Half-angle of the solid tooth between two adjacent spaces
                        (space-half (+ (/ pi (* 2 z)) (gear-inv alpha) (- (gear-inv phi)) thin)))
                   (max 0.004d0 (- (/ pi z) space-half)))))
-         (pt (lambda (rho a) (make-point (* rho (cos a)) (* rho (sin a)) 0d0)))
-         (pts (append
-               (loop for rho in radii collect (funcall pt rho (- ang (funcall psi rho))))
-               (loop for rho in (reverse radii) collect (funcall pt rho (+ ang (funcall psi rho)))))))
-    (append pts (list (first pts)))))
+         (pt (lambda (rho a) (make-point (* rho (cos a)) (* rho (sin a)) 0d0))))
+    (loop for k from 0 below z
+          for ang = (+ rot (/ pi z) (* k (/ (* 2 pi) z)))
+          append (append
+                  (loop for rho in (reverse radii) collect (funcall pt rho (- ang (funcall psi rho))))
+                  (loop for rho in radii collect (funcall pt rho (+ ang (funcall psi rho))))))))
 
-(define-object ring-gear-solid (base-object)
+(define-object ring-gear-solid (geom-base:mesh-solid)
   :input-slots (teeth module pressure-angle face-width rot outer-radius
                 (color '(0.46 0.52 0.58)) (specular '(0.85 0.90 0.96)) (shininess 0.68))
   :computed-slots
-  ((root-radius (* (the module) (+ (/ (the teeth) 2.0) 1.25))))
-  :objects
-  ((rim :type 'cylinder-solid
-        :center (make-point 0 0 (/ (the face-width) 2.0))
-        :orientation (alignment :rear (make-vector 0 0 1))
-        :length (the face-width)
-        :radius (the outer-radius)
-        :inner-radius (the root-radius)
-        :display-controls (list :color (the color) :shininess (the shininess)
-                                :specular-color (the specular)))
-   (tooth-solids :type 'extruded-solid :sequence (:size (the teeth))
-                 :profile (the (tooth-profiles (the-child index)))
-                 :axis-vector (make-vector 0 0 1)
-                 :distance (the face-width)
-                 :display-controls (list :color (the color) :shininess (the shininess)
-                                         :specular-color (the specular))))
-  :hidden-objects
-  ((tooth-profiles :type 'b-spline-curve :sequence (:size (the teeth)) :degree 1
-                   :control-points (internal-tooth-points
-                                    (the teeth) (the module) (the pressure-angle)
-                                    (+ (the rot) (/ pi (the teeth))
-                                       (* (the-child index) (/ (* 2 pi) (the teeth))))))))
+  ((crease-angle 0.55d0)
+   (mesh-data
+    (let ((pts (internal-gear-outline-points (the teeth) (the module)
+                                             (the pressure-angle) (the rot) :n 2)))
+      (multiple-value-list
+       (annular-gear-mesh-data 0d0 0d0 (the face-width) pts
+                               :outer-radius (the outer-radius)))))
+   (vertices (first (the mesh-data)))
+   (triangles (second (the mesh-data)))))
 
 (define-object planetary-gear-stage (base-object)
   :input-slots

@@ -24,10 +24,38 @@
   "Classical Nagara curvilinear rekha taper profile for height fraction U in [0,1]."
   (- 1.0d0 (* 0.66d0 (expt (max 0.0d0 (min 1.0d0 u)) 1.65d0))))
 
-(defun kalasha-ring-points (cx cy z radius &key (n 24))
-  (loop for i from 0 to n
-        for a = (* 2.0d0 pi (/ (float i 1d0) n))
-        collect (make-point (+ cx (* radius (cos a))) (+ cy (* radius (sin a))) z)))
+(defun kalasha-mesh-data (cx cy z-base scale profile &key (n 16))
+  "Build watertight revolved mesh (values vertices triangles) for a kalasha vase."
+  (let* ((m (length profile))
+         (vcount (+ (* m n) 2))
+         (verts (make-array vcount))
+         (tris (make-array (+ (* 2 n) (* 2 (1- m) n))))
+         (bc-idx (* m n))
+         (tc-idx (1+ bc-idx))
+         (ti 0))
+    (loop for (u r) in profile
+          for j from 0
+          for z = (+ z-base (* u scale))
+          for rad = (* r scale) do
+            (dotimes (i n)
+              (let ((a (* 2.0d0 pi (/ (float i 1d0) n))))
+                (setf (aref verts (+ (* j n) i))
+                      (make-point (+ cx (* rad (cos a))) (+ cy (* rad (sin a))) z)))))
+    (setf (aref verts bc-idx) (make-point cx cy (+ z-base (* (first (first profile)) scale)))
+          (aref verts tc-idx) (make-point cx cy (+ z-base (* (first (car (last profile))) scale))))
+    (flet ((vid (j i) (+ (* j n) (mod i n)))
+           (tri (a b c) (setf (aref tris ti) (list a b c)) (incf ti)))
+      (dotimes (i n)
+        (tri bc-idx (vid 0 (1+ i)) (vid 0 i)))
+      (dotimes (j (1- m))
+        (dotimes (i n)
+          (let ((a (vid j i)) (b (vid j (1+ i)))
+                (c (vid (1+ j) (1+ i))) (d (vid (1+ j) i)))
+            (tri a b c)
+            (tri a c d))))
+      (dotimes (i n)
+        (tri tc-idx (vid (1- m) i) (vid (1- m) (1+ i)))))
+    (values verts tris)))
 
 (define-object fluted-amalaka (base-object)
   :input-slots (cx cy z-base radius height (rib-count 24)
@@ -51,33 +79,31 @@
                                  :specular-color '(0.96 0.90 0.78)))))
 
 (define-object golden-kalasha (base-object)
-  :input-slots (cx cy z-base scale)
+  :input-slots (cx cy z-base scale (segments 16))
   :computed-slots
-  ((profile '((0.00 0.46) (0.14 0.30) (0.34 0.62) (0.54 0.56)
-              (0.70 0.24) (0.84 0.32) (0.94 0.14) (1.00 0.04)))
+  ((profile '((0.00 0.46) (0.14 0.30) (0.24 0.49) (0.34 0.62) (0.44 0.63)
+              (0.54 0.56) (0.70 0.24) (0.84 0.32) (0.94 0.14) (1.00 0.04)))
    (gold '(0.94 0.76 0.18))
-   (gold-spec '(1.0 0.96 0.72)))
+   (gold-spec '(1.0 0.96 0.72))
+   (vase-mesh (multiple-value-list
+               (kalasha-mesh-data (the cx) (the cy) (the z-base) (the scale)
+                                  (the profile) :n (the segments)))))
   :objects
-  ((vase :type 'lofted-surface
-         :curves (list-elements (the rings))
+  ((vase :type 'geom-base:mesh-solid
+         :vertices (first (the vase-mesh))
+         :triangles (second (the vase-mesh))
+         :crease-angle 1.2d0
          :display-controls (list :color (the gold) :shininess 0.92
                                  :specular-color (the gold-spec)
                                  :emissive-color '(0.12 0.08 0.01)))
    (spire-tip :type 'cone-solid
               :center (make-point (the cx) (the cy) (+ (the z-base) (* 1.32 (the scale))))
-              :orientation (alignment :rear (make-vector 0 0 1))
+              :orientation (alignment :front (make-vector 0 0 1))
               :length (* 0.75 (the scale)) :radius (* 0.10 (the scale))
-              :radius-1 (* 0.015 (the scale)) :radius-2 (* 0.10 (the scale))
+              :radius-1 (* 0.10 (the scale)) :radius-2 0
               :display-controls (list :color (the gold) :shininess 0.95
                                       :specular-color (the gold-spec)
-                                      :emissive-color '(0.14 0.10 0.01))))
-  :hidden-objects
-  ((rings :type 'b-spline-curve :sequence (:size 8) :degree 2
-          :control-points
-          (destructuring-bind (u r) (nth (the-child index) (the profile))
-            (kalasha-ring-points (the cx) (the cy)
-                                 (+ (the z-base) (* u (the scale)))
-                                 (* r (the scale)))))))
+                                      :emissive-color '(0.14 0.10 0.01)))))
 
 (define-object shikhara-course (base-object)
   :input-slots (cx cy z-mid span height (sandstone '(0.80 0.66 0.50))
@@ -120,7 +146,8 @@
    (finial :type 'golden-kalasha
            :cx (the cx) :cy (the cy)
            :z-base (+ (the top-z) (* 0.34 (the top-w)))
-           :scale (* 0.52 (the top-w)))))
+           :scale (* 0.52 (the top-w))
+           :segments 10)))
 
 (define-object devotional-sanctuary (base-object)
   :input-slots
