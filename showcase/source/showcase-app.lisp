@@ -110,13 +110,11 @@
     :stl-sections 12
     :title "Sacred Shikhara Temple Sanctuary"
     :badge "Devotional Architecture"
-    :category "architecture"
     :subtitle "Classical Nagara temple geometry governed by harmonic proportions: stepped jagati plinth, pillared mandapa hall, curvilinear pancharatha shikhara tower, clustered urushringa sub-spires, fluted amalaka, and golden kalasha."
     :source-file "devotional-sanctuary.lisp"
     :package :genworks.gallery.devotional-sanctuary
     :class "DEVOTIONAL-SANCTUARY"
     :hero-view '(0.82 -1.0 0.42)
-    :default-theme :dark
     :params
     '((:key "sanctum_width"   :slot :sanctum-width   :label "Sanctum Width"        :type :number  :default 11.0 :min 8.0  :max 16.0 :step 0.5 :unit "m")
       (:key "shikhara_height" :slot :shikhara-height :label "Shikhara Spire Height" :type :number  :default 24.5 :min 16.0 :max 36.0 :step 0.5 :unit "m")
@@ -143,13 +141,11 @@
     :stl-sections 14
     :title "Arcology Sky-Metropolis"
     :badge "Futuristic Metropolis"
-    :category "architecture"
     :subtitle "Helical twisting superellipse mega-spire with continuous floor plates, emerald sky-garden setbacks, staggered satellite towers, arched skybridges, concentric transit rings, and a radial solar-canopy plaza."
     :source-file "arcology-metropolis.lisp"
     :package :genworks.gallery.arcology-metropolis
     :class "ARCOLOGY-METROPOLIS"
     :hero-view '(0.85 -1.0 0.55)
-    :default-theme :dark
     :params
     '((:key "spire_height"          :slot :spire-height          :label "Mega-Spire Height"      :type :number  :default 185.0 :min 120.0 :max 260.0 :step 5.0  :unit "m")
       (:key "spire_base_radius"     :slot :spire-base-radius     :label "Spire Base Radius"      :type :number  :default 22.0  :min 15.0  :max 32.0  :step 1.0  :unit "m")
@@ -175,13 +171,11 @@
     :slug "turbine-rotor"
     :title "Axial Gas Turbine Blisk & Spinner"
     :badge "Energy & Propulsion"
-    :category "aero-energy"
     :subtitle "Twisted NACA 4-digit airfoil blades lofted across five radial stations with chord taper and sweep, radiating from a bolted hub drum, parabolic ogive nose spinner, and 18-vane aft stator diffuser."
     :source-file "turbine-rotor.lisp"
     :package :genworks.gallery.turbine-rotor
     :class "TURBINE-ROTOR"
     :hero-view '(0.72 -0.82 0.78)
-    :default-theme :dark
     :params
     '((:key "blade_count"    :slot :blade-count    :label "Rotor Blade Count"  :type :integer :default 14    :min 8     :max 22    :step 1   :unit "blades")
       (:key "outer_diameter" :slot :outer-diameter :label "Tip Outer Diameter" :type :number  :default 480.0 :min 360.0 :max 620.0 :step 10  :unit "mm")
@@ -199,7 +193,7 @@
              (span (- (the-object m tip-radius) (the-object m hub-radius))))
         (list (make-readout "Blade Tip Speed" (format nil "~,1f" tip-v) "m/s")
               (make-readout "Tip Mach Number" (format nil "~,2f" mach) "Ma")
-              (make-readout "Flow Annulus Area" (format nil "~,0f" annulus) "cm²")
+              (make-readout "Flow Annulus Area" (format nil "~d" (round annulus)) "cm²")
               (make-readout "Mean Blade Solidity" (format nil "~,2f" solidity) "")
               (make-readout "Aerodynamic Span" (format nil "~,1f" span) "mm")))))
 
@@ -207,13 +201,11 @@
     :slug "swept-wing"
     :title "Swept Transonic Wing & Turbofan"
     :badge "Aerospace"
-    :category "aero-energy"
     :subtitle "Multi-station NACA lofted transport wing combining quarter-chord sweep, dihedral, washout twist, and an upward blended winglet. Translucent skin reveals internal spars, airfoil ribs, and an under-wing turbofan nacelle."
     :source-file "swept-wing.lisp"
     :package :genworks.gallery.swept-wing
     :class "SWEPT-WING"
     :hero-view '(-0.78 -0.92 0.52)
-    :default-theme :dark
     :params
     '((:key "semi_span"      :slot :semi-span      :label "Wing Semi-Span"        :type :number  :default 17.5 :min 12.0 :max 24.0 :step 0.5  :unit "m")
       (:key "sweep_deg"      :slot :sweep-deg      :label "Quarter-Chord Sweep"   :type :number  :default 28.0 :min 10.0 :max 42.0 :step 1.0  :unit "°")
@@ -239,13 +231,11 @@
     :slug "cable-stayed-bridge"
     :title "Twin-Pylon Cable-Stayed Bridge"
     :badge "Civil Engineering"
-    :category "civil"
     :subtitle "Twin diamond A-frame concrete pylons rising above an extruded trapezoidal box-girder road deck, anchoring dual-plane semi-fan arrays of tensioned steel stay cables with live strand takeoff."
     :source-file "cable-stayed-bridge.lisp"
     :package :genworks.gallery.cable-stayed-bridge
     :class "CABLE-STAYED-BRIDGE"
     :hero-view '(0.55 -1.0 0.34)
-    :default-theme :dark
     :params
     '((:key "main_span"      :slot :main-span      :label "Main Clear Span"        :type :number  :default 220.0 :min 140.0 :max 340.0 :step 10.0 :unit "m")
       (:key "side_span"      :slot :side-span      :label "Side Approach Span"     :type :number  :default 96.0  :min 60.0  :max 140.0 :step 4.0  :unit "m")
@@ -260,7 +250,7 @@
              (strand (round (the-object m total-cable-length-m)))
              (clear (the-object m navigation-clearance-m))
              (h-ratio (/ (the-object m pylon-height) (max 1.0 (the-object m main-span)))))
-        (list (make-readout "Total Bridge Length" (format nil "~,0f" total-l) "m")
+        (list (make-readout "Total Bridge Length" (format nil "~d" (round total-l)) "m")
               (make-readout "Total Stay Cables" (format nil "~d" cnt) "strands")
               (make-readout "Total Steel Strand" (format-thousands strand) "m")
               (make-readout "Navigation Clearance" (format nil "~,1f" clear) "m")
@@ -269,14 +259,12 @@
    (list
     :slug "planetary-gear-stage"
     :title "Planetary Epicyclic Gear Stage"
-    :badge "Bosch Automotive Handbook"
-    :category "automotive"
+    :badge "Automotive"
     :subtitle "Solid-modeled involute external sun and planet gears meshing inside an internal ring gear with united carrier plate and pins. A declarative tooth solver automatically satisfies coaxiality, assembly divisibility, and clearance."
     :source-file "planetary-gear-stage.lisp"
     :package :genworks.gallery.planetary-gear
     :class "PLANETARY-GEAR-STAGE"
     :hero-view '(0.65 -0.80 0.85)
-    :default-theme :dark
     :params
     '((:key "ratio"             :slot :ratio             :label "Target Reduction Ratio" :type :number  :default 5.0  :min 3.5  :max 7.5  :step 0.25 :unit ":1")
       (:key "nominal_sun_teeth" :slot :nominal-sun-teeth :label "Nominal Sun Teeth"      :type :integer :default 18   :min 12   :max 30   :step 1    :unit "T")
@@ -301,14 +289,12 @@
    (list
     :slug "bevel-differential"
     :title "Final Drive & Bevel Differential"
-    :badge "Bosch Automotive Handbook"
-    :category "automotive"
+    :badge "Automotive"
     :subtitle "Toothed conical drive pinion, crown ring gear, differential side and spider gears, hollow carrier cage, and output half-shafts modeled from pitch-cone geometry with live cornering kinematics."
     :source-file "bevel-differential.lisp"
     :package :genworks.gallery.bevel-differential
     :class "BEVEL-DIFFERENTIAL"
     :hero-view '(0.72 -0.95 0.58)
-    :default-theme :dark
     :params
     '((:key "pinion_teeth"        :slot :pinion-teeth        :label "Drive Pinion Teeth"     :type :integer :default 11   :min 9    :max 15   :step 1   :unit "T")
       (:key "ring_teeth"          :slot :ring-teeth          :label "Crown Ring Gear Teeth"  :type :integer :default 41   :min 31   :max 49   :step 2   :unit "T")
@@ -327,8 +313,8 @@
              (kmh (the-object m road-speed-kmh))
              (mass (the-object m gear-mass-kg)))
         (list (make-readout "Final Drive Ratio" (format nil "~,2f:1" fdr) "")
-              (make-readout "Half-Shaft Torque" (format nil "~,0f" hst) "N·m")
-              (make-readout "Left / Right Wheel RPM" (format nil "~,0f / ~,0f" ls rs) "RPM")
+              (make-readout "Half-Shaft Torque" (format nil "~d" (round hst)) "N·m")
+              (make-readout "Left / Right Wheel RPM" (format nil "~d / ~d" (round ls) (round rs)) "RPM")
               (make-readout "Spider Pinion Speed" (format nil "~,1f" sp) "RPM")
               (make-readout "Road Speed" (format nil "~,1f" kmh) "km/h")
               (make-readout "Gearset Steel Mass" (format nil "~,2f" mass) "kg")))))
@@ -336,14 +322,12 @@
    (list
     :slug "ventilated-disc-brake"
     :title "Ventilated Disc Brake & Caliper"
-    :badge "Bosch Automotive Handbook"
-    :category "automotive"
+    :badge "Automotive"
     :subtitle "Boolean-subtracted ventilated cast-iron brake rotor with radial cooling vanes, lug stud holes, bored floating hydraulic caliper housing, and copper piston driven by hydraulic line pressure."
     :source-file "ventilated-disc-brake.lisp"
     :package :genworks.gallery.disc-brake
     :class "VENTILATED-DISC-BRAKE"
     :hero-view '(0.78 -0.82 0.48)
-    :default-theme :dark
     :params
     '((:key "disc_diameter"     :slot :disc-diameter     :label "Rotor Outer Diameter" :type :number  :default 310  :min 260  :max 380  :step 10   :unit "mm")
       (:key "disc_thickness"    :slot :disc-thickness    :label "Rotor Thickness"      :type :number  :default 28   :min 22   :max 36   :step 2    :unit "mm")
@@ -371,14 +355,12 @@
     :slug "double-wishbone-suspension"
     :stl-sections 14
     :title "Double-Wishbone (SLA) Suspension"
-    :badge "Bosch Automotive Handbook"
-    :category "automotive"
+    :badge "Automotive"
     :subtitle "Short-long arm four-bar suspension corner solved at arbitrary bump or rebound travel via an embedded Newton-Raphson solver, computing dynamic camber, roll center, coil motion ratio, and wheel rate."
     :source-file "double-wishbone-suspension.lisp"
     :package :genworks.gallery.double-wishbone
     :class "DOUBLE-WISHBONE-SUSPENSION"
     :hero-view '(0.72 -0.92 0.42)
-    :default-theme :dark
     :params
     '((:key "wheel_travel_mm"   :slot :wheel-travel-mm   :label "Bump / Rebound Travel" :type :number :default 25   :min -65  :max 75   :step 5    :unit "mm")
       (:key "static_camber_deg" :slot :static-camber-deg :label "Static Camber"         :type :number :default -1.2 :min -4.0 :max 1.0  :step 0.2  :unit "°")
@@ -423,7 +405,7 @@
     (t nil)))
 
 (defun coerce-param-value (spec raw)
-  "Validate and clamp RAW against parameter SPEC."
+  "Validate, clamp, and step-align RAW against parameter SPEC."
   (let* ((type (getf spec :type))
          (default (getf spec :default))
          (num (parse-number-string raw)))
@@ -436,10 +418,25 @@
       (t
        (let* ((lo (getf spec :min))
               (hi (getf spec :max))
+              (step (getf spec :step))
               (clamped (max lo (min hi num))))
          (if (eq type :integer)
-             (round clamped)
+             (let ((rounded (round clamped)))
+               (if (and (integerp step) (> step 1))
+                   (let ((snapped (+ lo (* step (round (- rounded lo) step)))))
+                     (max lo (min hi snapped)))
+                   rounded))
              (float clamped 1.0d0)))))))
+
+(defun format-control-value (spec val)
+  "Format coerced value VAL for display in a form input matching SPEC defaults."
+  (if (and (numberp val)
+           (integerp (getf spec :default))
+           (integerp (getf spec :min))
+           (integerp (getf spec :max))
+           (= val (round val)))
+      (round val)
+      val))
 
 (defun parse-demo-params (demo source)
   "Extract validated parameter values from SOURCE (a hash-table or query alist).
@@ -476,55 +473,6 @@ Returns (values model param-hash-table build-ms)."
              (ms (round (* 1000.0 (/ (- (get-internal-real-time) t0)
                                      internal-time-units-per-second)))))
         (values model param-table ms readouts)))))
-
-;;; ------------------------------------------------------------------
-;;; Studio-Lit Y-Up X3D 4.0 Document Generation for X_ITE
-;;; ------------------------------------------------------------------
-
-(defun model-x3d-document (model hero-view &key (theme :dark))
-  "Emit a standalone Y-up X3D 4.0 document for MODEL with studio 3-point
-lighting, hero + orthographic viewpoints, and a dark or light backdrop."
-  (destructuring-bind (hx hy hz) hero-view
-    (let* ((hero-vec (unitize-vector (make-vector hx hy hz)))
-           (wd (make-object 'gwl:web-drawing
-                            :object-roots (list model)
-                            :view :hero
-                            :projection-vector hero-vec
-                            :view-vectors (list :hero hero-vec
-                                                :front (make-vector 0 -1 0)
-                                                :right (make-vector 1 0 0)
-                                                :top (make-vector 0 0 1))))
-           (viewpoints-xml
-             (with-output-to-string (ss)
-               (with-format (geom-base:x3d ss)
-                 (write-the-object wd (viewpoints :y-up? t :navigation-info? nil)))))
-           (geom-xml
-             (with-output-to-string (ss)
-               (with-format (geom-base:x3d ss)
-                 (write-the-object model (cad-output-tree :header? nil)))))
-           (rot-str (if (boundp 'geom-base::*z-up->y-up-rotation-string*)
-                        geom-base::*z-up->y-up-rotation-string*
-                        "1 0 0 -1.5707963267948966"))
-           (dark? (not (eq theme :light)))
-           (sky (if dark? "0.043 0.067 0.125" "0.935 0.953 0.976"))
-           (ground (if dark? "0.024 0.039 0.075" "0.885 0.910 0.945")))
-      (with-output-to-string (out)
-        (write-string "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" out)
-        (write-string "<X3D profile=\"Interchange\" version=\"4.0\"><head>" out)
-        (write-string "<component name=\"Shape\" level=\"2\"/><component name=\"Navigation\" level=\"2\"/>" out)
-        (when (or (search "<Text " geom-xml) (search "<Text>" geom-xml))
-          (write-string "<component name=\"Text\" level=\"1\"/>" out))
-        (write-string "</head><Scene>" out)
-        (write-string "<NavigationInfo DEF=\"studio-nav\" type='\"EXAMINE\" \"ANY\"' headlight=\"true\" transitionTime=\"0.25\"></NavigationInfo>" out)
-        (format out "<Background DEF=\"studio-bg\" skyColor=\"~a\" groundColor=\"~a\"></Background>" sky ground)
-        ;; Three-point studio lighting (warm key, cool sky fill, subtle rim)
-        (write-string "<DirectionalLight direction=\"-0.52 -0.74 -0.42\" intensity=\"0.95\" color=\"1.0 0.97 0.92\" ambientIntensity=\"0.22\"></DirectionalLight>" out)
-        (write-string "<DirectionalLight direction=\"0.68 -0.22 0.68\" intensity=\"0.45\" color=\"0.78 0.88 1.0\" ambientIntensity=\"0.10\"></DirectionalLight>" out)
-        (write-string "<DirectionalLight direction=\"0.12 0.58 0.80\" intensity=\"0.38\" color=\"0.95 0.96 1.0\"></DirectionalLight>" out)
-        (write-string viewpoints-xml out)
-        (format out "<Transform DEF=\"model-world\" rotation=\"~a\">" rot-str)
-        (write-string geom-xml out)
-        (write-string "</Transform></Scene></X3D>" out)))))
 
 ;;; ------------------------------------------------------------------
 ;;; Export Helpers (STL + Feature-Detected OpenUSD)
@@ -591,7 +539,15 @@ lighting, hero + orthographic viewpoints, and a dark or light backdrop."
    (min (getf (the spec) :min))
    (max (getf (the spec) :max))
    (step (getf (the spec) :step))
-   (ajax-submit-on-change? t)))
+   (ajax-submit-on-change? t))
+  :functions
+  ((set-actual-slot!
+    (new-value)
+    (let* ((spec (the spec))
+           (clamped (format-control-value spec (coerce-param-value spec new-value))))
+      (if (and (numberp new-value) (= new-value clamped))
+          (the (set-slot-if-needed! :value clamped :infer-types? nil))
+          (the (set-slot! :value clamped)))))))
 
 (define-object showcase-menu-control (gwl:menu-form-control)
   :documentation
@@ -612,7 +568,7 @@ lighting, hero + orthographic viewpoints, and a dark or light backdrop."
   :documentation
   (:description "Interactive showcase UI powered by GWL's viewport-html-div
 (:image-format :x-ite / :svg / :hidden-line), live parameter controls over gdlAjax,
-derived engineering readouts, STL/OpenUSD downloads, and live source code panes."
+derived engineering readouts, STL downloads, and live source code panes."
    :author "Genworks International")
 
   :input-slots
@@ -758,7 +714,7 @@ derived engineering readouts, STL/OpenUSD downloads, and live source code panes.
                               :subtitle "Values rebuild the live Gendl model over gdlAjax while preserving your 3D viewpoint."
                               :content (with-lhtml-string ()
                                          (:div :class "p-6"
-                                           (str (the control-form))
+                                           (str (the controls-section div))
                                            (str (the download-section div)))))))))
 
           (:div :class "mt-6"
@@ -807,8 +763,7 @@ derived engineering readouts, STL/OpenUSD downloads, and live source code panes.
     (let* ((slug (getf (the demo) :slug))
            (prefix (or demos-common:*url-prefix* ""))
            (qs (the export-query))
-           (stl-ok? (stl-export-available?))
-           (usd-ok? (usd-export-available?)))
+           (stl-ok? (stl-export-available?)))
       (flet ((dl (ext)
                (format nil "~a/demo/~a/export.~a?~a" prefix slug ext qs)))
         (with-lhtml-string ()
@@ -817,16 +772,9 @@ derived engineering readouts, STL/OpenUSD downloads, and live source code panes.
             (:div :class "flex flex-wrap gap-2"
               (when stl-ok?
                 (htm (:a :href (dl "stl") :download (format nil "~a.stl" slug)
-                         :class "sc-dl-btn sc-dl-btn-primary" "Download .STL")))
-              (when usd-ok?
-                (htm (:a :href (dl "usda") :download (format nil "~a.usda" slug)
-                         :class "sc-dl-btn" "Download .USDA")
-                     (:a :href (dl "usdz") :download (format nil "~a.usdz" slug)
-                         :class "sc-dl-btn" "Download .USDZ"))))
+                         :class "sc-dl-btn sc-dl-btn-primary" "Download .STL"))))
             (:p :class "text-xs text-gray-500"
-                (str (if usd-ok?
-                         "Exports reflect your live parameter values from Gendl's native STL and OpenUSD lenses."
-                         "Exports reflect your live parameter values from Gendl's native STL lens.")))))))))
+                "Exports reflect your live parameter values from Gendl's native STL lens.")))))))
 
   :functions
   ((control-for-spec (spec)
@@ -842,6 +790,9 @@ derived engineering readouts, STL/OpenUSD downloads, and live source code panes.
    (menu-controls :type 'showcase-menu-control
                   :sequence (:size (length (the menu-specs)))
                   :spec (nth (the-child index) (the menu-specs)))
+
+   (controls-section :type 'gwl:base-html-div
+                     :inner-html (the control-form))
 
    (stats-section :type 'gwl:base-html-div
                   :inner-html (the stats-row))

@@ -21,7 +21,7 @@
   "Root directory of the demos repository, used to serve /demo/css/.")
 
 (defun publish-one-showcase-demo! (demo &key server host)
-  "Publish the GWL session app and STL/OpenUSD exports for DEMO."
+  "Publish the GWL session app and STL export for DEMO."
   (let ((slug (getf demo :slug)))
     (demos-common:register-portal-demo! slug (getf demo :title))
     (gwl:publish-gwl-app
@@ -31,15 +31,7 @@
     (net.aserve:publish
      :path (format nil "/demo/~a/export.stl" slug)
      :server server :host host
-     :function (lambda (req ent) (handle-showcase-export demo :stl req ent)))
-    (net.aserve:publish
-     :path (format nil "/demo/~a/export.usda" slug)
-     :server server :host host
-     :function (lambda (req ent) (handle-showcase-export demo :usda req ent)))
-    (net.aserve:publish
-     :path (format nil "/demo/~a/export.usdz" slug)
-     :server server :host host
-     :function (lambda (req ent) (handle-showcase-export demo :usdz req ent)))))
+     :function (lambda (req ent) (handle-showcase-export demo :stl req ent)))))
 
 (defun publish-showcase-demos! (&key host)
   "Publish all nine flagship interactive showcase demos under /demo/<slug>."
