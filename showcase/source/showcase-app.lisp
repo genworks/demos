@@ -406,7 +406,10 @@
     (t nil)))
 
 (defun coerce-param-value (spec raw)
-  "Validate, clamp, and step-align RAW against parameter SPEC."
+  "Validate, clamp, and step-align RAW against parameter SPEC.
+Integer parameters snap to their step grid; continuous float :number
+parameters clamp to [min, max] without step-snapping (keeping :step as
+the HTML spinner increment)."
   (let* ((type (getf spec :type))
          (default (getf spec :default))
          (num (parse-number-string raw)))
@@ -625,10 +628,13 @@ derived engineering readouts, STL downloads, and live source code panes."
       (when sym (list sym))))
    (source-pane-functions nil)
 
-   ;; Keep demo-ui-mixin's delayed visual rebuild overlay without stealing active focus on Tab/Shift+Tab/Enter.
+   ;; Keep demo-ui-mixin's delayed visual rebuild overlay without stealing active focus on Tab/Shift+Tab/Enter,
+   ;; and serialize non-quiet /gdlAjax control posts through a single-flight coalescing queue (latest per field).
    (busy-overlay-js "
 (function () {
-  var count = 0, overlay = null, pill = null, nonQuiet = false, timer = null;
+  var count = 0, overlay = null, pill = null, timer = null;
+  var inFlight = false, nextNonQuietXhr = false, seq = 0;
+  var pendingQueue = new Map();
   var shadeMs = 450;
   function ensureOverlay () {
     if (overlay) return overlay;
@@ -669,29 +675,77 @@ derived engineering readouts, STL downloads, and live source code panes."
       pill.style.display = 'none';
     }
   }
+  function postKey (evt, params) {
+    if (evt && evt.target && evt.target.id) return 'id:' + evt.target.id;
+    if (typeof params === 'string') {
+      var m = params.match(/(?:^|&)args=([^&]*)/);
+      if (m) return 'args:' + m[1];
+    }
+    return 'seq:' + (++seq);
+  }
+  var origGdlAjax = null;
+  function sendImmediate (evt, params, asynch, quiet) {
+    inFlight = true;
+    nextNonQuietXhr = true;
+    show();
+    try {
+      return origGdlAjax.call(window, evt, params, asynch, quiet);
+    } finally {
+      if (nextNonQuietXhr) {
+        nextNonQuietXhr = false;
+        inFlight = false;
+        if (count === 0 && pendingQueue.size === 0) hide();
+      }
+    }
+  }
+  function drainQueue () {
+    while (!inFlight && pendingQueue.size > 0) {
+      var first = pendingQueue.entries().next().value;
+      pendingQueue.delete(first[0]);
+      var job = first[1];
+      sendImmediate(null, job.params, job.asynch, job.quiet);
+    }
+  }
+  window.__scHasPendingPost = function (id) {
+    return pendingQueue.has('id:' + id);
+  };
   var origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url) {
     this._gdlAjax = typeof url === 'string' && url.indexOf('/gdlAjax') === 0;
+    this._isQueuedNonQuiet = false;
     return origOpen.apply(this, arguments);
   };
   var origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function () {
     if (this._gdlAjax) {
       count++;
-      if (nonQuiet) { show(); nonQuiet = false; }
+      var isQ = false;
+      if (nextNonQuietXhr) {
+        isQ = true;
+        this._isQueuedNonQuiet = true;
+        nextNonQuietXhr = false;
+      }
       this.addEventListener('loadend', function () {
-        count--;
-        if (count <= 0) { count = 0; hide(); }
+        count = Math.max(0, count - 1);
+        if (isQ) inFlight = false;
+        if (count === 0 && pendingQueue.size === 0) hide();
+        if (!inFlight && pendingQueue.size > 0) setTimeout(drainQueue, 0);
       });
     }
     return origSend.apply(this, arguments);
   };
   window.addEventListener('DOMContentLoaded', function () {
-    var orig = window.gdlAjax;
-    if (!orig) return;
+    origGdlAjax = window.gdlAjax;
+    if (!origGdlAjax) return;
     window.gdlAjax = function (evt, params, asynch, quiet) {
-      if (!quiet) nonQuiet = true;
-      return orig.apply(this, arguments);
+      if (quiet) return origGdlAjax.apply(this, arguments);
+      var key = postKey(evt, params);
+      if (inFlight || pendingQueue.size > 0) {
+        pendingQueue.set(key, { params: params, asynch: asynch, quiet: quiet });
+        show();
+        return;
+      }
+      return sendImmediate(evt, params, asynch, quiet);
     };
   });
 })();
@@ -713,36 +767,78 @@ derived engineering readouts, STL downloads, and live source code panes."
       var prevSerial = Number(el.dataset.scAppliedSerial || '0');
       if (serial <= prevSerial) continue;
       el.dataset.scAppliedSerial = String(serial);
+      if (window.__scHasPendingPost && window.__scHasPendingPost(id)) {
+        delete el.dataset.scPendingSync;
+        continue;
+      }
       if (el === document.activeElement &&
           el.dataset.scLastPosted !== undefined &&
           el.value !== el.dataset.scLastPosted) {
+        el.dataset.scPendingSync = val;
         continue;
       }
+      delete el.dataset.scPendingSync;
       if (el.value !== val) {
         el.value = val;
         el.dataset.scLastPosted = val;
+        el.dataset.scLastSubmitted = val;
       }
     }
   };
   window.addEventListener('DOMContentLoaded', function () {
     var form = document.getElementById('sc-controls-form');
     if (!form) return;
+    var ctrls = form.querySelectorAll('input, select');
+    for (var i = 0; i < ctrls.length; i++) {
+      ctrls[i].dataset.scLastPosted = ctrls[i].value;
+      ctrls[i].dataset.scLastSubmitted = ctrls[i].value;
+    }
+    var box = document.getElementById('sc-control-sync');
+    if (box) {
+      var items = box.querySelectorAll('.sc-sync-item');
+      for (var j = 0; j < items.length; j++) {
+        var it = items[j];
+        var id = it.getAttribute('data-id');
+        var el = id && document.getElementById(id);
+        if (el) el.dataset.scAppliedSerial = it.getAttribute('data-serial') || '0';
+      }
+    }
     form.addEventListener('submit', function (e) {
       e.preventDefault();
     });
     form.addEventListener('change', function (e) {
       var t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT')) {
+        if (t.value === t.dataset.scLastSubmitted) {
+          e.stopPropagation();
+          return;
+        }
+        t.dataset.scLastSubmitted = t.value;
         t.dataset.scLastPosted = t.value;
+        delete t.dataset.scPendingSync;
       }
     }, true);
+    form.addEventListener('focusout', function (e) {
+      var t = e.target;
+      if (!t || (t.tagName !== 'INPUT' && t.tagName !== 'SELECT')) return;
+      if (t.dataset.scPendingSync === undefined) return;
+      if (window.__scHasPendingPost && window.__scHasPendingPost(t.id)) return;
+      var val = t.dataset.scPendingSync;
+      delete t.dataset.scPendingSync;
+      if (t.value !== val) t.value = val;
+      t.dataset.scLastPosted = val;
+      t.dataset.scLastSubmitted = val;
+    });
     form.addEventListener('keydown', function (e) {
       if (e.key !== 'Enter') return;
       var t = e.target;
       if (t && t.tagName === 'INPUT') {
         e.preventDefault();
-        if (t.value !== t.dataset.scLastPosted) {
-          t.dataset.scLastPosted = t.value;
+        if (t.value !== t.dataset.scLastSubmitted ||
+            t.dataset.scPendingSync !== undefined) {
+          if (t.value === t.dataset.scLastSubmitted) {
+            delete t.dataset.scLastSubmitted;
+          }
           t.dispatchEvent(new Event('change', { bubbles: true }));
         }
       }
@@ -766,11 +862,9 @@ derived engineering readouts, STL downloads, and live source code panes."
        (:script (str (the showcase-focus-js))))))
 
    ;; Overridden from demo-ui-mixin so the pane offers X_ITE Shaded / Wireframe / Hidden line.
+   ;; The View <select> sits outside viewport-area so replies do not replace it or drop its focus.
    (viewport-toolbar-html
     (with-lhtml-string ()
-      (:div :class "absolute left-1 top-1 z-10 flex items-center rounded bg-white/80 px-2 py-0.5 text-xs shadow backdrop-blur select-none"
-        (:span :class "text-gray-600" "View")
-        (str (the view-control form-control)))
       (:div :class "absolute right-1 top-1 z-10 flex overflow-hidden rounded bg-white/80 text-xs shadow backdrop-blur select-none"
         (dolist (choice '((:x-ite "Shaded") (:svg "Wireframe") (:hidden-line "Hidden line")))
           (let ((active? (eql (first choice) (the graphics-format))))
@@ -887,7 +981,10 @@ derived engineering readouts, STL downloads, and live source code panes."
                               :subtitle "Drag to orbit, scroll to zoom, right-drag to pan. Your custom viewpoint persists across parameter updates and reloads (use ↺ to reset view)."
                               :content (with-lhtml-string ()
                                          (:div :class "relative" :style "height: 540px;"
-                                           (str (the viewport-area div)))))))
+                                           (str (the viewport-area div))
+                                           (:div :class "absolute left-1 top-1 z-20 flex items-center rounded bg-white/80 px-2 py-0.5 text-xs shadow backdrop-blur select-none"
+                                             (:span :class "text-gray-600" "View")
+                                             (str (the view-control form-control))))))))
               (str (the stats-section div)))
 
             (:div :class "space-y-6"

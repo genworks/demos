@@ -104,7 +104,7 @@ stream valid binary STL."
                    *showcase-demos*))
         (results '())
         (failures '()))
-    ;; Verify direct integer step snapping without double-rounding (18..28 step 2)
+    ;; Verify direct integer step snapping without double-rounding (16..32 step 2)
     (let ((vane-spec (find "vane_count" (getf (find-showcase-demo "ventilated-disc-brake") :params)
                            :key (lambda (s) (getf s :key)) :test #'string=)))
       (dolist (pair '((24.9d0 . 24) (24.5d0 . 24) (25.0d0 . 26) (25.1d0 . 26) (17 . 18) (19 . 20) (27 . 28)))
