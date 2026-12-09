@@ -3622,7 +3622,7 @@ loaded) its page too."
              (lambda ()
                (uiop:symbol-call :showcase-demos :publish-showcase-demos!)
                (uiop:symbol-call :showcase-demos :run-showcase-self-test
-                                 :port (http-port) :check-stl? t :check-usd? nil)
+                                 :port (http-port) :check-stl? t)
                t)))
     (when (member :prompt-lab loaded)
       (smoke-prompt-lab (and (member :prompt-lab-sheet loaded) t))))

@@ -193,7 +193,7 @@
              (span (- (the-object m tip-radius) (the-object m hub-radius))))
         (list (make-readout "Blade Tip Speed" (format nil "~,1f" tip-v) "m/s")
               (make-readout "Tip Mach Number" (format nil "~,2f" mach) "Ma")
-              (make-readout "Flow Annulus Area" (format nil "~d" (round annulus)) "cm²")
+              (make-readout "Flow Annulus Area" (format-thousands (round annulus)) "cm²")
               (make-readout "Mean Blade Solidity" (format nil "~,2f" solidity) "")
               (make-readout "Aerodynamic Span" (format nil "~,1f" span) "mm")))))
 
@@ -250,7 +250,7 @@
              (strand (round (the-object m total-cable-length-m)))
              (clear (the-object m navigation-clearance-m))
              (h-ratio (/ (the-object m pylon-height) (max 1.0 (the-object m main-span)))))
-        (list (make-readout "Total Bridge Length" (format nil "~d" (round total-l)) "m")
+        (list (make-readout "Total Bridge Length" (format-thousands (round total-l)) "m")
               (make-readout "Total Stay Cables" (format nil "~d" cnt) "strands")
               (make-readout "Total Steel Strand" (format-thousands strand) "m")
               (make-readout "Navigation Clearance" (format nil "~,1f" clear) "m")
@@ -260,7 +260,7 @@
     :slug "planetary-gear-stage"
     :title "Planetary Epicyclic Gear Stage"
     :badge "Automotive"
-    :subtitle "Solid-modeled involute external sun and planet gears meshing inside an internal ring gear with united carrier plate and pins. A declarative tooth solver automatically satisfies coaxiality, assembly divisibility, and clearance."
+    :subtitle "Solid-modeled involute external sun and planet gears meshing inside an internal ring gear with carrier plate, planet pins, and output shaft. A declarative tooth solver automatically satisfies coaxiality, assembly divisibility, and clearance."
     :source-file "planetary-gear-stage.lisp"
     :package :genworks.gallery.planetary-gear
     :class "PLANETARY-GEAR-STAGE"
@@ -313,8 +313,8 @@
              (kmh (the-object m road-speed-kmh))
              (mass (the-object m gear-mass-kg)))
         (list (make-readout "Final Drive Ratio" (format nil "~,2f:1" fdr) "")
-              (make-readout "Half-Shaft Torque" (format nil "~d" (round hst)) "N·m")
-              (make-readout "Left / Right Wheel RPM" (format nil "~d / ~d" (round ls) (round rs)) "RPM")
+              (make-readout "Half-Shaft Torque" (format-thousands (round hst)) "N·m")
+              (make-readout "Left / Right Wheel RPM" (format nil "~a / ~a" (format-thousands (round ls)) (format-thousands (round rs))) "RPM")
               (make-readout "Spider Pinion Speed" (format nil "~,1f" sp) "RPM")
               (make-readout "Road Speed" (format nil "~,1f" kmh) "km/h")
               (make-readout "Gearset Steel Mass" (format nil "~,2f" mass) "kg")))))
@@ -399,7 +399,8 @@
      (let ((trimmed (string-trim '(#\Space #\Tab #\Return #\Newline) raw)))
        (when (and (plusp (length trimmed))
                   (every (lambda (c) (find c "0123456789.-+eE")) trimmed))
-         (let ((*read-eval* nil))
+         (let ((*read-eval* nil)
+               (*read-default-float-format* 'double-float))
            (let ((val (ignore-errors (read-from-string trimmed))))
              (when (numberp val) val))))))
     (t nil)))
@@ -422,8 +423,9 @@
               (clamped (max lo (min hi num))))
          (if (eq type :integer)
              (let ((rounded (round clamped)))
+               ;; Intentionally snap integer parameters with :step > 1 onto the step grid (half-up).
                (if (and (integerp step) (> step 1))
-                   (let ((snapped (+ lo (* step (round (- rounded lo) step)))))
+                   (let ((snapped (+ lo (* step (floor (+ (- rounded lo) (floor step 2)) step)))))
                      (max lo (min hi snapped)))
                    rounded))
              (float clamped 1.0d0)))))))
@@ -475,7 +477,7 @@ Returns (values model param-hash-table build-ms)."
         (values model param-table ms readouts)))))
 
 ;;; ------------------------------------------------------------------
-;;; Export Helpers (STL + Feature-Detected OpenUSD)
+;;; Export Helpers (STL; OpenUSD held pending bound)
 ;;; ------------------------------------------------------------------
 
 (defun model-stl-bytes (model &key (sections 24))
@@ -522,10 +524,6 @@ Returns (values model param-hash-table build-ms)."
       (t (error "OpenUSD AR export is not available on this Gendl image.")))))
 
 ;;; ------------------------------------------------------------------
-;;; Interactive Studio CSS & Client Script
-;;; ------------------------------------------------------------------
-
-;;; ------------------------------------------------------------------
 ;;; GWL Web UI (demo-ui-mixin + session-control-mixin + viewport-html-div)
 ;;; ------------------------------------------------------------------
 
@@ -560,7 +558,16 @@ Returns (values model param-hash-table build-ms)."
    (ajax-submit-on-change? t)
    (choice-plist
     (loop for (val lbl) in (getf (the spec) :choices)
-          append (list val lbl)))))
+          append (list val lbl))))
+  :functions
+  ((set-actual-slot!
+    (new-value)
+    (let* ((spec (the spec))
+           (parsed (parse-number-string new-value))
+           (coerced (coerce-param-value spec new-value)))
+      (if (and parsed (< (abs (- parsed coerced)) 1d-4))
+          (the (set-slot-if-needed! :value coerced :infer-types? nil))
+          (the (set-slot! :value coerced)))))))
 
 (define-object showcase-ui (demos-common:demo-ui-mixin
                             gwl:session-control-mixin
@@ -714,7 +721,7 @@ derived engineering readouts, STL downloads, and live source code panes."
                               :subtitle "Values rebuild the live Gendl model over gdlAjax while preserving your 3D viewpoint."
                               :content (with-lhtml-string ()
                                          (:div :class "p-6"
-                                           (str (the controls-section div))
+                                           (str (the control-form))
                                            (str (the download-section div)))))))))
 
           (:div :class "mt-6"
@@ -730,18 +737,10 @@ derived engineering readouts, STL downloads, and live source code panes."
                                            (:pre (:code (str (escape-html source-text)))))))))))))))
 
    (control-form
-    (let ((specs (the param-specs)))
+    (let ((n (length (the param-specs))))
       (with-form-string (:class "space-y-4")
-        (dotimes (i (length specs))
-          (let* ((spec (nth i specs))
-                 (unit (or (getf spec :unit) ""))
-                 (lo (getf spec :min))
-                 (hi (getf spec :max))
-                 (label (if (and lo hi)
-                            (format nil "~a (~a..~a~@[ ~a~])"
-                                    (getf spec :label) lo hi (when (plusp (length unit)) unit))
-                            (getf spec :label))))
-            (htm (str (the (param-field label (the (control-for-spec spec)))))))))))
+        (dotimes (i n)
+          (htm (str (the (control-divs i) div)))))))
 
    (stats-row
     (with-lhtml-string ()
@@ -791,8 +790,17 @@ derived engineering readouts, STL downloads, and live source code panes."
                   :sequence (:size (length (the menu-specs)))
                   :spec (nth (the-child index) (the menu-specs)))
 
-   (controls-section :type 'gwl:base-html-div
-                     :inner-html (the control-form))
+   (control-divs :type 'gwl:base-html-div
+                 :sequence (:size (length (the param-specs)))
+                 :inner-html (let* ((spec (nth (the-child index) (the param-specs)))
+                                    (unit (or (getf spec :unit) ""))
+                                    (lo (getf spec :min))
+                                    (hi (getf spec :max))
+                                    (label (if (and lo hi)
+                                               (format nil "~a (~a..~a~@[ ~a~])"
+                                                       (getf spec :label) lo hi (when (plusp (length unit)) unit))
+                                               (getf spec :label))))
+                               (the (param-field label (the (control-for-spec spec))))))
 
    (stats-section :type 'gwl:base-html-div
                   :inner-html (the stats-row))

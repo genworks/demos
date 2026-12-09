@@ -93,10 +93,10 @@ nine interactive showcase demos."
             (net.aserve.client:do-http-request next-url :method :get :timeout 30))
           (values body status headers)))))
 
-(defun run-showcase-self-test (&key port slugs (check-stl? t) (check-usd? nil))
+(defun run-showcase-self-test (&key port slugs (check-stl? t))
   "Verify showcase routes render through GWL viewport-html-div, preserve
 :x3d-pose across parameter updates, return HTTP 200 after redirect, and
-stream valid binary STL (and USDA when CHECK-USD? is true and OpenUSD is present)."
+stream valid binary STL."
   (let ((p (or port (active-http-port)))
         (demos (if slugs
                    (remove-if-not (lambda (d) (member (getf d :slug) slugs :test #'string=))
@@ -158,14 +158,6 @@ stream valid binary STL (and USDA when CHECK-USD? is true and OpenUSD is present
                     (setf tris (or (binary-stl-triangle-count octets) 0))
                     (unless (and (plusp tris) (= (length octets) (+ 84 (* 50 tris))))
                       (error "export.stl invalid binary STL (bytes=~a, tris=~a)" (length octets) tris))))
-                ;; 4. OpenUSD ASCII export (when supported)
-                (when (and check-usd? (usd-export-available?))
-                  (multiple-value-bind (body status)
-                      (net.aserve.client:do-http-request
-                          (format nil "~a/export.usda" base)
-                        :method :get :timeout 30)
-                    (unless (and (eql status 200) (search "#usda 1.0" body))
-                      (error "export.usda failed (status ~a)" status))))
                 (push (list slug :ok :stl-triangles tris) results)))
           (error (e)
             (push (list slug (princ-to-string e)) failures)))))

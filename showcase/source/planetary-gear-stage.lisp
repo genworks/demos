@@ -8,8 +8,8 @@
 ;;;; ANY WARRANTY; see <https://www.gnu.org/licenses/agpl-3.0.html>.
 ;;;;
 ;;;; Parametric Planetary (Epicyclic) Gear Stage
-;;;; Involute external sun and planet gears meshing inside a Boolean-cut
-;;;; internal ring gear, with automatic assembly-condition tooth selection.
+;;;; Involute external sun and planet gears meshing inside an internal
+;;;; ring gear, with automatic assembly-condition tooth selection.
 
 (gdl:define-package :genworks.gallery.planetary-gear
   (:use :gdl :surf)
@@ -190,8 +190,7 @@ CCW polygon PTS and a concentric circle of INNER-RADIUS or OUTER-RADIUS."
                   (loop for rho in radii collect (funcall pt rho (+ ang (funcall psi rho))))))))
 
 (define-object ring-gear-solid (geom-base:mesh-solid)
-  :input-slots (teeth module pressure-angle face-width rot outer-radius
-                (color '(0.46 0.52 0.58)) (specular '(0.85 0.90 0.96)) (shininess 0.68))
+  :input-slots (teeth module pressure-angle face-width rot outer-radius)
   :computed-slots
   ((crease-angle 0.55d0)
    (mesh-data
@@ -261,21 +260,21 @@ CCW polygon PTS and a concentric circle of INNER-RADIUS or OUTER-RADIUS."
          :outer-radius (the ring-outer-radius)
          :display-controls (list :color '(0.46 0.52 0.58) :shininess 0.68
                                  :specular-color '(0.85 0.90 0.96)))
-   (carrier :type 'united-solid
-            :brep (the carrier-plate)
-            :other-brep (append (list-elements (the pins)) (list (the shaft)))
-            :display-controls (list :color '(0.72 0.24 0.20) :shininess 0.60
-                                    :specular-color '(0.90 0.65 0.60))))
-
-  :hidden-objects
-  ((carrier-plate :type 'z-cylinder :x 0 :y 0
+   (carrier-plate :type 'z-cylinder :x 0 :y 0
                   :z-bottom (the carrier-bottom) :z-top (the carrier-top)
-                  :radius (+ (the center-distance) (* 0.62 (the planet-root-radius))))
+                  :radius (+ (the center-distance) (* 0.62 (the planet-root-radius)))
+                  :display-controls (list :color '(0.72 0.24 0.20) :shininess 0.60
+                                          :specular-color '(0.90 0.65 0.60)))
    (pins :type 'z-cylinder :sequence (:size 3)
          :x (* (the center-distance) (cos (nth (the-child index) (the planet-angles))))
          :y (* (the center-distance) (sin (nth (the-child index) (the planet-angles))))
-         :z-bottom (the carrier-bottom) :z-top (+ (the face-width) 3.5)
-         :radius (the pin-radius))
+         :z-bottom (the carrier-top) :z-top (+ (the face-width) 3.5)
+         :radius (the pin-radius)
+         :display-controls (list :color '(0.72 0.24 0.20) :shininess 0.60
+                                 :specular-color '(0.90 0.65 0.60)))
    (shaft :type 'z-cylinder :x 0 :y 0
-          :z-bottom (- (the carrier-bottom) (the shaft-length)) :z-top (the carrier-bottom)
-          :radius (* 1.25 (the sun-bore-radius)))))
+          :z-bottom (- (the carrier-bottom) (the shaft-length))
+          :z-top (the carrier-bottom)
+          :radius (* 1.25 (the sun-bore-radius))
+          :display-controls (list :color '(0.72 0.24 0.20) :shininess 0.60
+                                  :specular-color '(0.90 0.65 0.60)))))

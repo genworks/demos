@@ -40,6 +40,10 @@ checks that it passes.  It is a sketch of the method, not a design:
 the rope's weight and strength are rules of thumb, and wind is not
 considered.
 
+## Stylesheet
+
+`css/demos-style.css` is compiled from `demos-input.css` in the `tailwind` repository by running `npm run build:demos`.
+
 ## Issues
 
 Problems with the prompt lab or any demo -- a model it built wrong, a
