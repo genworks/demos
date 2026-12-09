@@ -6,7 +6,7 @@
  "The Gendl™ The Gendl™ Prompt lab: a visitor's prompt becomes a parametric Gendl model -- sessions, the modeling agent's tools, the agent loop, and the page with its viewer."
  :author "Genworks International" :license
  "Affero Gnu Public License (http://www.gnu.org/licenses/)" :serial t
- :version "20261126" :depends-on
+ :version "20261204" :depends-on
  (:gwl-graphics :yason :alexandria :babel :ironclad :demos-common
   :monocle)
  :around-compile "gendl-asdf:around-compile" :components
@@ -20,8 +20,9 @@
   (:file "source/thumbs") (:file "source/export")
   (:file "source/uploads") (:file "source/project")
   (:file "source/review") (:file "source/hosting")
-  (:file "source/routing") (:file "source/deploy")
-  (:file "source/private") (:file "source/watch")
-  (:file "source/closed") (:file "source/author-review")
-  (:file "source/funnel") (:file "source/external")
-  (:file "source/worker") (:file "source/ships")))
+  (:file "source/routing") (:file "source/source-browser")
+  (:file "source/deploy") (:file "source/private")
+  (:file "source/watch") (:file "source/closed")
+  (:file "source/author-review") (:file "source/funnel")
+  (:file "source/external") (:file "source/worker")
+  (:file "source/ships")))

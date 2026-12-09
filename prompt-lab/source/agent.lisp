@@ -584,6 +584,49 @@ ship has moved to gate mode) all mean the same thing -- no key here."
 (defun url-host (url)
   (ignore-errors (net.uri:uri-host (net.uri:parse-uri url))))
 
+;;
+;; THE HOUSE'S FAILURES (2026-12-05).  A call to the gate can fail on the
+;; house's side -- the gate not reached, an answer that never came, the
+;; gate's own key gone stale, a server's error -- and a visitor's request
+;; that failed so before anything was booked is given back: it does not
+;; count against the visitor's prompts or sessions (run-prompt,
+;; give-back-house-failure! in page.lisp).  The calls say how they failed
+;; by condition and status; house-failure? decides whose failure it was.
+;;
+
+(define-condition gate-unanswered (simple-error) ()
+  (:documentation "A call to the gate that brought no answer back: not
+reached, broken off, not answered in time, or a stream that ended before
+its message began."))
+
+(define-condition gate-answer-unreadable (simple-error)
+  ((status :initarg :status :initform nil :reader unreadable-status))
+  (:documentation "An answer from the gate that is not JSON (a proxy's
+error page), and its HTTP status."))
+
+(defvar *call-failure* nil
+  "How the current request's failed call to the gate failed, a plist
+(:status :type :condition), or nil.  Bound per request by run-prompt.")
+
+(defun note-call-failure! (&key status type condition)
+  (setq *call-failure* (list :status status :type type :condition condition)))
+
+(defun house-failure? (failure)
+  "Whether FAILURE, as note-call-failure! keeps it, was the house's: no
+answer at all, or the gate answering 401 (its own key, never the
+visitor's), any 5xx (the gate, the model server or the upstream down or
+overloaded) or 429 rate_limit_error (the upstream's limit on the house's
+own account).  Not the house's: the gate's refusals of the visitor's caps
+and budgets (403, 429 budget_exceeded) and a request it finds invalid
+(400), which count as before."
+  (let* ((condition (getf failure :condition))
+         (status (or (getf failure :status)
+                     (and (typep condition 'gate-answer-unreadable) (unreadable-status condition)))))
+    (or (typep condition 'gate-unanswered)
+        (eql status 401)
+        (and (integerp status) (>= status 500))
+        (and (eql status 429) (equal (getf failure :type) "rate_limit_error")))))
+
 (defun post-json (url body &key headers (seconds *call-seconds*))
   "POST BODY (a UTF-8 string) to URL with HEADERS (an alist of name and
 value).  Returns (values status text response-headers), a refusal's
@@ -743,10 +786,12 @@ answer, and a large read-sequence would wait to fill its buffer.)"
                          (values status (babel:octets-to-string line :encoding :utf-8) response-headers)))))
             (ignore-errors (net.aserve.client:client-request-close creq)))))
     (bt2:timeout ()
-      (error "~a did not answer within ~a seconds." (or (url-host url) url) seconds))
+      (error 'gate-unanswered :format-control "~a did not answer within ~a seconds."
+                              :format-arguments (list (or (url-host url) url) seconds)))
     ;; any other failure on the way, said safely (condition-text)
     (error (condition)
-      (error "The call to ~a failed: ~a" (or (url-host url) url) (condition-text condition)))))
+      (error 'gate-unanswered :format-control "The call to ~a failed: ~a"
+                              :format-arguments (list (or (url-host url) url) (condition-text condition))))))
 
 (defparameter *cut-reply-characters-per-token* 3
   "Integer. Characters of streamed text, thinking and tool arguments counted
@@ -869,12 +914,13 @@ no stream (a refusal), its parsed body and status."
           (text
            (values (handler-case (yason:parse text)
                      (error ()
-                       (error "The API answered ~a with a body that is not JSON: ~a"
-                              status (subseq text 0 (min 200 (length text))))))
+                       (error 'gate-answer-unreadable :status status
+                              :format-control "The API answered ~a with a body that is not JSON: ~a"
+                              :format-arguments (list status (subseq text 0 (min 200 (length text)))))))
                    status response-headers))
           (failure (values failure status gate))
           ((null message)
-           (error "The API's stream ended before its message began."))
+           (error 'gate-unanswered :format-control "The API's stream ended before its message began."))
           ;; cut on the way (a gate's or proxy's timeout): a reply with no
           ;; stop reason is not one to act on
           ((null (gethash "stop_reason" message))
@@ -916,21 +962,26 @@ With *stream-replies?* the reply is streamed (stream-messages-api)."
             (return-from call-messages-api (values response status))))))
   (let ((key (api-key)))
     (multiple-value-bind (status text headers)
-        (post-json *messages-url* (request-body session)
-                   :headers (append (list (cons "anthropic-version" "2023-06-01"))
-                                    (when key (list (cons "x-api-key" key)))
-                                    (list (cons *session-header* (session-id session)))
-                                    (when (session-wallet session)
-                                      (list (cons *wallet-header* (session-wallet session)))))
-                   :seconds (call-seconds session))
+        ;; the gate not reached, or not answering in time: no answer at all
+        (handler-case
+            (post-json *messages-url* (request-body session)
+                       :headers (append (list (cons "anthropic-version" "2023-06-01"))
+                                        (when key (list (cons "x-api-key" key)))
+                                        (list (cons *session-header* (session-id session)))
+                                        (when (session-wallet session)
+                                          (list (cons *wallet-header* (session-wallet session)))))
+                       :seconds (call-seconds session))
+          (error (condition)
+            (error 'gate-unanswered :format-control "~a" :format-arguments (list (condition-text condition)))))
       (note-gate-answer session headers)
       ;; A gate or a proxy may answer with something other than JSON
       ;; (an HTML error page); say what came back, with its status,
       ;; rather than fall over inside the parser.
       (values (handler-case (yason:parse text)
                 (error ()
-                  (error "The API answered ~a with a body that is not JSON: ~a"
-                         status (subseq text 0 (min 200 (length text))))))
+                  (error 'gate-answer-unreadable :status status
+                         :format-control "The API answered ~a with a body that is not JSON: ~a"
+                         :format-arguments (list status (subseq text 0 (min 200 (length text)))))))
               status))))
 
 (defun add-usage (session usage)
@@ -1026,10 +1077,11 @@ come along, ahead of the prompt's text, as references (uploads.lisp)."
     (unless (session-busy? session)
       (setf (session-busy? session) t))))
 
-(defun start-prompt! (session prompt &key kind)
+(defun start-prompt! (session prompt &key kind counted)
   "Claim SESSION and work on PROMPT in a thread of its own.  True when
 started; nil when the session was busy.  KIND, a keyword, is what the
-session builds from this prompt on (kinds.lisp)."
+session builds from this prompt on (kinds.lisp).  COUNTED, (ADDRESS DAY),
+is where the prompt door counted it, for run-prompt's give-back."
   (when (claim! session)
     ;; a project session stays one: the page's switch is for the others
     (when (and kind (not (eq kind (session-kind session)))
@@ -1043,7 +1095,7 @@ session builds from this prompt on (kinds.lisp)."
                      kind (condition-text condition)))))
     (bt:make-thread
      #'(lambda ()
-         (handler-case (run-prompt session prompt :claimed? t)
+         (handler-case (run-prompt session prompt :claimed? t :counted counted)
            ;; serious-condition: a stack overflow in a thread of its own is
            ;; caught by no one else, and takes the whole image down in batch
            ;; mode on CCL and Allegro alike (probed 2026-11-14)
@@ -1244,7 +1296,10 @@ that builds a model."
              (eq (session-kind session) :model)
              (house-model? session)
              (not (session-replay? session))
-             (<= (count :prompt (session-log session) :key #'second) 1))
+             ;; a request given back (run-prompt) was not this one's first
+             (<= (- (count :prompt (session-log session) :key #'second)
+                    (count :returned (session-log session) :key #'second))
+                 1))
     (loop for (label . source) in (ignore-errors (funcall *house-examples* session prompt))
           when (and (stringp label) (stringp source) (plusp (length source)))
             collect (cons label (if (> (length source) *house-example-characters*)
@@ -1442,6 +1497,7 @@ for a caller with more to send (run-prompt's stages)."
                do (block round (multiple-value-bind (response status)
                       (handler-case (call-messages-api session)
                         (error (condition)
+                          (note-call-failure! :condition condition)
                           (return (log-event session :stopped "~a" (condition-text condition)))))
                    (let ((content (and (hash-table-p response) (gethash "content" response)))
                          (stop (and (hash-table-p response) (gethash "stop_reason" response))))
@@ -1455,6 +1511,9 @@ for a caller with more to send (run-prompt's stages)."
                                      (getf past :label))
                           (return-from round))))
                     (when (and (hash-table-p response) (equal (gethash "type" response) "error"))
+                      (note-call-failure! :status status
+                                          :type (let ((err (gethash "error" response)))
+                                                  (and (hash-table-p err) (gethash "type" err))))
                       (return (let ((message (gethash "message" (gethash "error" response))))
                                 (log-event session :stopped "API error: ~a~@[  To ask for more, write to ~a.~]"
                                            message
@@ -1469,6 +1528,7 @@ for a caller with more to send (run-prompt's stages)."
                     (when (or (not (hash-table-p response))
                               (and (integerp status) (>= status 400))
                               (null content) (not (listp content)))
+                      (note-call-failure! :status status)
                       (return (log-event session :stopped "The API answered ~a without a message~@[: ~a~]."
                                          status
                                          (and (hash-table-p response)
@@ -1817,7 +1877,31 @@ logged as a :gate and not as a prompt of the visitor's, and allowed
       (save-session! session))
     result))
 
-(defun run-prompt (session prompt &key claimed?)
+(defun prompt-cost-mark (session)
+  "What SESSION has booked so far -- its tokens, its metered symbols and the
+model's turns -- to tell whether a request booked anything (run-prompt)."
+  (list (copy-list (session-usage session))
+        (copy-list (session-meter session))
+        (count-if #'(lambda (message)
+                      (and (hash-table-p message) (equal (gethash "role" message) "assistant")))
+                  (session-messages session))))
+
+(defun run-prompt (session prompt &key claimed? counted)
+  "Work on PROMPT as run-prompt-stages does.  A request that failed on the
+house's side (house-failure?) with nothing booked -- no token, no metered
+symbol, no word from the model -- is given back to the visitor
+(give-back-house-failure!, page.lisp): COUNTED, (ADDRESS DAY), is where
+the prompt door counted it (begin-prompt!), nil when no door did.  Nothing
+booked means the house spent nothing on it, so a request given back is
+never free work.  Returns what run-prompt-stages returned."
+  (let ((*call-failure* nil)
+        (mark (prompt-cost-mark session)))
+    (multiple-value-prog1 (run-prompt-stages session prompt :claimed? claimed?)
+      (when (and *call-failure* (house-failure? *call-failure*)
+                 (equal mark (prompt-cost-mark session)))
+        (funcall 'give-back-house-failure! session counted)))))
+
+(defun run-prompt-stages (session prompt &key claimed?)
   "Work on one visitor PROMPT to the end, as run-one-prompt does -- or, a
 long request with *auto-stage* on, as its stages, one after another under
 one claim of the session.  The request is logged once as the :prompt and
@@ -1837,7 +1921,7 @@ when it was stopped at its round cap still asking for tools
             (run-one-prompt session prompt :claimed? claimed?))
         (progn
           (unless (or claimed? (claim! session))
-            (return-from run-prompt "Still working on the previous request."))
+            (return-from run-prompt-stages "Still working on the previous request."))
           (let ((result nil))
             (unwind-protect
                  (progn

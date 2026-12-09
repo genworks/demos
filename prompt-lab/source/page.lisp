@@ -124,7 +124,9 @@ status instead: (refuse req ent *response-forbidden* \"No.\")."
 ;;
 
 (defun prompts-used (session)
-  (count :prompt (session-log session) :key #'second))
+  "SESSION's requests, less those given back (:returned, give-back-house-failure!)."
+  (- (count :prompt (session-log session) :key #'second)
+     (count :returned (session-log session) :key #'second)))
 
 (defun balance-number (session name)
   "The number the gate's last balance answer for SESSION gave under NAME, or nil."
@@ -701,19 +703,54 @@ is logged when the prompt starts."
                     (when route
                       (return-from begin-prompt!
                         (values nil (getf route :reason) *response-conflict* route)))))
-                 ((not (progn (watch-prompt! session prompt address)
-                              (when (and (stringp model) (plusp (length model)))
-                                (set-session-model! session model))
-                              (start-prompt! session (string-trim '(#\space #\tab #\newline #\return) prompt)
-                                             :kind (parse-kind kind))))
+                 ((let ((counted (list address (day-key))))
+                    (watch-prompt! session prompt address)
+                    (when (and (stringp model) (plusp (length model)))
+                      (set-session-model! session model))
+                    ;; counted before its thread starts, so that a failure of
+                    ;; the house's, however quick, finds it there to give back
+                    ;; (give-back-house-failure!)
+                    (count-address! address :prompts)
+                    (unless (start-prompt! session (string-trim '(#\space #\tab #\newline #\return) prompt)
+                                           :kind (parse-kind kind) :counted counted)
+                      (uncount-address! address :prompts (second counted))
+                      t))
                   (values nil "Still working on the previous request." net.aserve:*response-bad-request*))
-                 (t (count-address! address :prompts)
-                    (when (and accepted (terms-required? :build) (not (session-accepted? session :build)))
+                 (t (when (and accepted (terms-required? :build) (not (session-accepted? session :build)))
                       (accept-terms! :build :session session :address address :via via))
                     (when (eq lane :automated)
                       (count-automated! address)
                       (log-event session :note "This prompt came without the human check: an automated one, on the lab's daily allowance for those."))
                     (values :started lane)))))))
+
+(defun session-answered? (session)
+  "Whether the model has ever answered in SESSION."
+  (and (find-if #'(lambda (message)
+                    (and (hash-table-p message) (equal (gethash "role" message) "assistant")))
+                (session-messages session))
+       t))
+
+(defun give-back-house-failure! (session counted)
+  "SESSION's request failed on the house's side before anything was booked
+(run-prompt, house-failure?): give back what it cost the visitor.  Its
+place among the session's own prompts (prompts-used counts it off); the
+address's prompt for the day, where the prompt door counted it (COUNTED,
+(ADDRESS DAY), begin-prompt!); and, while the model has never answered in
+SESSION, the session's opening, off the sessions of the address that
+opened it on the day it opened -- once a session.  A prompt without the
+human check stays on the automated lane's allowance: that is what bounds a
+script retrying through an outage.  Logged as :returned, which the
+visitor reads and prompts-used counts."
+  (let ((session-back? (and (not (find :returned (session-log session) :key #'second))
+                            (not (session-answered? session))
+                            (session-address session)
+                            (uncount-address! (session-address session) :sessions
+                                              (day-key (session-created session)))
+                            t)))
+    (when counted
+      (uncount-address! (first counted) :prompts (second counted)))
+    (log-event session :returned "That failed on the lab's side before the model answered, so it does not count against your prompts~:[~; or your sessions~] for today.  Send it again when you like."
+               session-back?)))
 
 (defun session-door (req ent)
   "POST <prefix>/api/session {wallet?}: open a session; answers its id.
@@ -1507,6 +1544,7 @@ is behind it -- gated -- and <prefix>/api/unlock is the way in."
   (start-reaper!)
   (start-thumbnailer!)
   (start-watch!)
+  (start-background-watch!)
   ;; the daily reviewer pass over the public archive's authors (author-review.lisp)
   (start-author-review!)
   ;; and the daily funnel digest (funnel.lisp)

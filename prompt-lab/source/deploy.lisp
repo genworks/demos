@@ -540,6 +540,8 @@ nil and the reason.  The books keep what it earned."
   (let ((deployed (bt:with-lock-held (*deployed-lock*)
                     (prog1 (gethash name *deployed*) (remhash name *deployed*)))))
     (when deployed
+      ;; its background runs asked to end, and given a short grace (BACKGROUND WORK)
+      (stop-background-runs! deployed)
       (forget-session-kind! deployed)
       (let ((package (find-package (session-package-name deployed))))
         (when package (ignore-errors (delete-package package))))
@@ -1116,6 +1118,226 @@ session, deployment or replay this code is compiled in."
      (and folder (namestring folder))))
 
 ;;
+;; BACKGROUND WORK (2026-12-03).  An app may do work after its reply -- a
+;; pool of ready answers refilled, tomorrow's puzzle made the day before --
+;; on a thread the lab starts for it: (prompt-lab:lab-background "label"
+;; function), a macro that takes the package the model file is compiled in,
+;; as own-file does.  The lab names the thread after the deployment or
+;; session, holds each to *background-limit* runs at once, meters a
+;; deployment's run as a page run (the author's compute), stops a run past
+;; *background-seconds* (bt2:timeout signalled in it, as at any deadline of
+;; the lab's), and starts none for code whose deployment is paused or gone.
+;; Taking a deployment down, or deploying it again, asks its runs to end --
+;; (prompt-lab:lab-background-stop?) turns true -- and waits
+;; *background-grace-seconds* for them; no thread is ever destroyed.  A
+;; watch reports, and only reports, runs that outlive their budget or their
+;; deployment, and threads the lab did not start.
+;;
+;; WAITING.  A run that waits in a loop sleeps a tenth of a second or more a
+;; turn.  Allegro CL without SMP (a Genworks GDL image built so) returns at
+;; once from a sleep of 75 ms or less and switches to no other thread, so a
+;; loop of such sleeps lets nothing else in the image run -- not the web
+;; server, not the timer of the run's own deadline -- for as long as it
+;; goes round.  lab-background-stop? yields: a run that asks it in that loop
+;; holds nothing up, and ends when it is asked to or its time is spent.  One
+;; that never asks is not stopped on that engine.
+;;
+
+(defstruct (background-run (:constructor make-background-run (session owner label)))
+  "One background run: the session or deployment whose code started it
+(SESSION, the struct), OWNER and LABEL as its thread's name says them, the
+thread, when it started, whether it was asked to stop, and whether the
+watch has reported it."
+  session owner label (thread nil) (started (get-universal-time)) (stop? nil) (reported? nil))
+
+(defvar *background-runs* nil
+  "The background runs started and not yet seen to end, under *background-lock*.")
+
+(defvar *background-lock* (bt:make-lock "prompt-lab background"))
+
+(defvar *background-run* nil
+  "In a background run's thread, that run.")
+
+(defun background-run-alive? (run)
+  "Whether RUN's thread runs, or is about to (a run is listed before its
+thread is made)."
+  (let ((thread (background-run-thread run)))
+    (or (null thread) (bt:thread-alive-p thread))))
+
+(defun background-run-over? (run)
+  "Whether RUN is to end: asked to, or past its budget."
+  (or (background-run-stop? run)
+      (> (- (get-universal-time) (background-run-started run)) *background-seconds*)))
+
+(defun deployed-session-name (session)
+  "The deployment SESSION runs as, or nil for a session or a replay."
+  (bt:with-lock-held (*deployed-lock*)
+    (and (eq (gethash (session-id session) *deployed*) session) (session-id session))))
+
+(defun forget-background-run! (run)
+  (bt:with-lock-held (*background-lock*)
+    (setf *background-runs* (delete run *background-runs*))))
+
+(defun background-report! (control &rest arguments)
+  "Say what the background work or its watch saw: on the room's error
+output and in the monitor's audit log.  Reports only; the text."
+  (let ((text (apply #'format nil control arguments)))
+    (ignore-errors (format *error-output* "~&prompt-lab background: ~a~%" text))
+    (ignore-errors (watch-event! :background nil :detail text))
+    text))
+
+(defun run-background (run function)
+  "The body of RUN's thread: FUNCTION called within *background-seconds*."
+  (let ((*background-run* run))
+    (unwind-protect
+         (handler-case (call-with-deadline *background-seconds* function)
+           (bt2:timeout ()
+             (background-report! "~a: ~a stopped after ~d seconds, its budget."
+                                 (background-run-owner run) (background-run-label run) *background-seconds*))
+           (serious-condition (condition)
+             (background-report! "~a: ~a ended on an error: ~a"
+                                 (background-run-owner run) (background-run-label run)
+                                 (or (ignore-errors (clip-line (princ-to-string condition) 300)) "(unprintable)"))))
+      (forget-background-run! run))))
+
+(defun start-background-run (package-name label function)
+  "lab-background's work: a thread running FUNCTION, of no arguments, for
+the session or deployment whose code compiles into PACKAGE-NAME; nil when
+none may start now (BACKGROUND WORK, above)."
+  (let* ((session (own-files-session package-name))
+         (name (and session (deployed-session-name session)))
+         (caller *background-run*)
+         (label (clip-line (if (stringp label) label (princ-to-string label)) 60)))
+    (when (and session
+               (or (functionp function) (and (symbolp function) (fboundp function)))
+               ;; a run asked to end starts no other
+               (not (and caller (background-run-over? caller)))
+               (not (and name (deployment-stopped? name))))
+      (let ((run (make-background-run session (or name (format nil "session ~a" (session-id session))) label)))
+        (when (bt:with-lock-held (*background-lock*)
+                (setf *background-runs* (delete-if-not #'background-run-alive? *background-runs*))
+                (when (< (count session *background-runs* :key #'background-run-session) *background-limit*)
+                  (push run *background-runs*)))
+          (if (or
+               ;; a deployment's run is the author's compute, as a page run is
+               (and name (not (meter-deployment! name :run (deployment-volume name))))
+               (not (setf (background-run-thread run)
+                          (ignore-errors
+                           (bt:make-thread #'(lambda () (run-background run function))
+                                           :name (format nil "prompt-lab background ~a: ~a"
+                                                         (background-run-owner run) label))))))
+              (progn (forget-background-run! run) nil)
+              (background-run-thread run)))))))
+
+(defmacro lab-background (label function)
+  "Start FUNCTION, of no arguments, on a thread of the lab's, for work the
+reply need not wait for: the session, deployment or replay this code is
+compiled in owns it.  Values: the thread, or nil when none may start now --
+*background-limit* runs already going, the deployment paused or gone --
+and the work then waits for a later call.  A run ends at
+*background-seconds*; one doing several jobs asks lab-background-stop?
+between them, and one that waits in a loop sleeps a tenth of a second or
+more a turn (BACKGROUND WORK, above: WAITING)."
+  `(start-background-run ,(package-name *package*) ,label ,function))
+
+(defun lab-background-stop? ()
+  "True in a background run that is to end: its deployment taken down or
+deployed again, or its time spent.  A run doing several jobs asks between
+them and returns when it is true.  Nil outside a background run.  Asking
+also gives the lab's other threads their turn."
+  (let ((run *background-run*))
+    (when run
+      ;; the lab's other threads get their turn (WAITING, above)
+      (bt:thread-yield)
+      (and (background-run-over? run) t))))
+
+(defun stop-background-runs! (session &key (grace *background-grace-seconds*))
+  "Ask SESSION's background runs to end (lab-background-stop?), then wait up
+to GRACE seconds for their threads; never destroys one.  Values: how many
+still run, each reported when GRACE was given (else the watch reports it)."
+  (let ((runs (bt:with-lock-held (*background-lock*)
+                (remove-if-not #'(lambda (run) (eq (background-run-session run) session)) *background-runs*))))
+    (dolist (run runs) (setf (background-run-stop? run) t))
+    (let ((until (+ (get-internal-real-time) (* grace internal-time-units-per-second))))
+      (loop while (and (some #'background-run-alive? runs) (< (get-internal-real-time) until))
+            do (sleep 0.1)))
+    (let ((left (remove-if-not #'background-run-alive? runs)))
+      (when (plusp grace)
+        (dolist (run left)
+          (setf (background-run-reported? run) t)
+          (background-report! "~a: ~a still runs ~d seconds after it was asked to stop."
+                              (background-run-owner run) (background-run-label run) grace)))
+      (length left))))
+
+;; THE WATCH.  Every *background-watch-seconds* it reports, once each, a run
+;; asked to stop that has not, a run past its budget (its deadline did not
+;; stop it), and a thread the lab did not start --
+;; not among the threads alive when the watch began, not named as the
+;; image's own (*background-quiet-thread-names*) -- that has lived through
+;; two looks.  It stops nothing.
+
+(defvar *background-watch-thread* nil)
+
+(defvar *background-baseline* nil
+  "The threads alive when the watch began: the image's own.")
+
+(defvar *background-seen* nil
+  "The threads the last look found that the lab did not start: an alist of
+thread -> whether it was reported.")
+
+(defun quiet-thread? (thread)
+  (let ((name (or (ignore-errors (bt:thread-name thread)) "")))
+    (some #'(lambda (quiet) (search quiet name :test #'char-equal)) *background-quiet-thread-names*)))
+
+(defun background-sweep! ()
+  "One look of the background watch (above).  Values: the reports it made."
+  (let* ((now (get-universal-time))
+         (runs (bt:with-lock-held (*background-lock*) (copy-list *background-runs*)))
+         (reports nil))
+    (flet ((report (&rest arguments) (push (apply #'background-report! arguments) reports)))
+      (dolist (run runs)
+        (let ((thread (background-run-thread run)))
+          (when (and thread (bt:thread-alive-p thread) (not (background-run-reported? run)))
+            (cond ((background-run-stop? run)
+                   (setf (background-run-reported? run) t)
+                   (report "~a: ~a was asked to stop and still runs." (background-run-owner run) (background-run-label run)))
+                  ((> (- now (background-run-started run)) (+ *background-seconds* *background-watch-seconds*))
+                   (setf (background-run-reported? run) t)
+                   (report "~a: ~a has run ~d seconds, past its budget of ~d: it went on after the deadline."
+                           (background-run-owner run) (background-run-label run)
+                           (- now (background-run-started run)) *background-seconds*))))))
+      (let* ((ours (mapcar #'background-run-thread runs))
+             (others (remove-if #'(lambda (thread)
+                                    (or (member thread ours) (member thread *background-baseline*)
+                                        (eq thread (bt:current-thread)) (quiet-thread? thread)))
+                                (bt:all-threads)))
+             (before *background-seen*))
+        (setf *background-seen*
+              (loop for thread in others
+                    for seen = (assoc thread before)
+                    collect (cons thread
+                                  (or (cdr seen)
+                                      (and seen
+                                           (progn (report "a thread the lab did not start, ~s, has run through two looks ~d seconds apart; background work goes through lab-background."
+                                                          (or (ignore-errors (bt:thread-name thread)) "") *background-watch-seconds*)
+                                                  t))))))))
+    (nreverse reports)))
+
+(defun start-background-watch! ()
+  "Start the background watch in a thread of its own; a no-op when one runs."
+  (unless (and *background-watch-thread* (bt:thread-alive-p *background-watch-thread*))
+    (setf *background-baseline* (bt:all-threads)
+          *background-watch-thread*
+          (bt:make-thread #'(lambda ()
+                              (loop (sleep *background-watch-seconds*)
+                                    (handler-case (background-sweep!)
+                                      ;; serious-condition, as every lab thread (agent.lisp)
+                                      (serious-condition (condition)
+                                        (format *error-output* "~&prompt-lab background watch: ~a~%" condition)))))
+                          :name "prompt-lab background watch")))
+  *background-watch-thread*)
+
+;;
 ;; PUBLIC FILES.  An app's page may show some of its uploaded files to the
 ;; visitor's browser -- a texture, a skybox, a photo -- by naming them in
 ;; its public-files input (kinds.lisp).  Each is served at
@@ -1471,6 +1693,15 @@ author's disk is shared by every session of theirs."
              (if (and (plusp (length text)) (char/= (char text (1- (length text))) #\Newline)) 1 0))
           (watch-sha256-hex text)))
 
+(defun model-size-refusal (model)
+  "Why MODEL, a deployment's model text, is refused: a sentence saying so,
+or nil for a string of 1 to *max-model-characters* characters."
+  (cond ((not (and (stringp model) (plusp (length model))))
+         "There is no model file to deploy.")
+        ((> (length model) *max-model-characters*)
+         (format nil "The model file is ~:d characters long, and a deployment takes at most ~:d."
+                 (length model) *max-model-characters*))))
+
 (defun cli-session (name address closed?)
   "The session the command line saves deployment NAME in: the one it had,
 or a new one that builds a web app (closed source when CLOSED?).  Values:
@@ -1508,8 +1739,10 @@ list: none); KEEP_FILES, or no FILES at all, keeps the deployment's own."
        (refuse req ent net.aserve:*response-unauthorized* "Send the command-line token as an Authorization: Bearer header."))
       ((not (deployment-name? name))
        (refuse req ent "Name the deployment: 3 to 40 lower-case letters, digits and hyphens, a letter first."))
-      ((not (and (stringp source) (< 0 (length source) 3000000)))
-       (refuse req ent "Send the model file's text, at most 3 MB."))
+      ((not (and (stringp source) (plusp (length source))))
+       (refuse req ent "Send the model file's text."))
+      ((model-size-refusal source)
+       (refuse req ent "~a" (model-size-refusal source)))
       ((not (defines-app? source))
        (refuse req ent "This file is not a web app: it has no (define-object app ...)."))
       (t
@@ -1809,7 +2042,10 @@ again until the deployment is deployed anew."
 (defun respond-deployment (req ent text &key (response net.aserve:*response-ok*) (type "text/plain; charset=utf-8")
                                     attachment)
   (net.aserve:with-http-response (req ent :response response :content-type type)
-    (setf (net.aserve:reply-header-slot-value req :cache-control) "no-store")
+    (setf (net.aserve:reply-header-slot-value req :cache-control) "no-store"
+          ;; an author's text is served as the type named here, never as a
+          ;; page a browser guessed from its bytes
+          (net.aserve:reply-header-slot-value req :x-content-type-options) "nosniff")
     (when attachment
       (setf (net.aserve:reply-header-slot-value req :content-disposition)
             (format nil "attachment; filename=\"~a\"" attachment)))
@@ -1984,35 +2220,36 @@ set at load), for the source page.")
 
 (setq *loaded-commits* (ignore-errors (component-commits)))
 
-(defun source-page (name record)
-  "The source page of open deployment NAME (RECORD): every component with
-its commit, the model file inline, and the model file as a download."
+(defun deployment-source-package (name)
+  "The live package of open deployment NAME, built when it is not running
+(ensure-deployed, the author's compute as at the deployment's own door);
+nil for a stopped deployment and for one that no longer builds.  Only a
+copy ensure-deployed answers for is read: a package a failed or unfinished
+build left behind is not the deployment."
+  (let ((deployed (and (not (deployment-stopped? name)) (ensure-deployed name))))
+    (and deployed (find-package (session-package-name deployed)))))
+
+(defun source-page (name record &key view file-param symbol-param)
+  "The dual-mode source browser page of open deployment NAME (RECORD)."
   (let* ((file (merge-pathnames "model.lisp" (deployment-directory name)))
          (body (file-model-body file))
-         (title (format nil "Source of ~a" (gethash "title" record))))
-    (with-lhtml-string ()
-      (:html (:head (:meta :charset "utf-8")
-                    (:meta :name "viewport" :content "width=device-width, initial-scale=1")
-                    (:link :rel "icon" :href *deployed-favicon*)
-                    (:title (esc title)))
-             (:body :style "font-family: system-ui, sans-serif; max-width: 52rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5"
-                    (:h1 :style "font-size: 1.4rem" (esc title))
-                    (:p "This application is free software under the GNU Affero General Public License, version 3 or later.  Its complete source is the model file below and the components it runs on, each at the version listed.")
-                    (:ul
-                     (:li "The model file: "
-                          (:a :href (format nil "~a/source?download=model" (deployment-path name)) (esc (format nil "~a.lisp" name)))
-                          (fmt " (SHA-256 ~a)" (or (watch-sha256-hex body) "not computed")))
-                     (dolist (c *loaded-commits*)
-                       (htm (:li (esc (getf c :label))
-                                 (when (getf c :repository)
-                                   (htm ": " (:a :href (getf c :repository) (esc (getf c :repository)))))
-                                 (cond ((getf c :commit) (htm ", commit " (esc (getf c :commit))))
-                                       ((getf c :build) (htm (fmt ", build ~a (this image records no commit)" (getf c :build))))
-                                       (t (htm ", version not recorded in this image")))))))
-                    (:h2 :style "font-size: 1.1rem" "The model file")
-                    (:pre :style "white-space: pre-wrap; font-size: .85rem; background: #f3f4f6; padding: .6rem; border-radius: 4px"
-                          (esc body))
-                    (:p (:a :href (deployment-url name) "Back to the application")))))))
+         (title (gethash "title" record))
+         (kind (gethash "kind" record))
+         (symbols-view? (string-equal (or view "") "symbols"))
+         (package (and symbols-view? (deployment-source-package name))))
+    (render-source-browser-page
+     :name name
+     :title title
+     :body body
+     :sha256 (watch-sha256-hex body)
+     :commits *loaded-commits*
+     :back-url (deployment-url name)
+     :base-path (format nil "~a/source" (deployment-path name))
+     :kind kind
+     :package package
+     :view view
+     :file-param file-param
+     :symbol-param symbol-param)))
 
 (defun deployed-door (req ent)
   "GET <prefix>/d/<name>: the deployment, for whoever may use it -- a web
@@ -2045,8 +2282,29 @@ the same functions as <prefix>/<door>, under the deployment's address
                                               (gethash "title" record) (deployment-url name)
                                               (file-model-body (merge-pathnames "model.lisp" (deployment-directory name))))
                                       :attachment (format nil "~a.lisp" name)))
-                 ;; the Corresponding Source: every component with its commit (ruling 95)
-                 (t (respond-deployment req ent (source-page name record) :type "text/html; charset=utf-8"))))
+                 ;; raw virtual module / .asd file (strictly whitelist-checked against parsed files)
+                 ((and (query-value req "file")
+                       (member (query-value req "raw") '("1" "true" "yes") :test #'string-equal))
+                  (let* ((relpath (query-value req "file"))
+                         (body (file-model-body (merge-pathnames "model.lisp" (deployment-directory name))))
+                         (parsed (parse-deployment-files name body
+                                                         :title (gethash "title" record)
+                                                         :kind (gethash "kind" record)))
+                         (content (lookup-deployment-virtual-file parsed relpath)))
+                    (if content
+                        (let ((dl? (member (query-value req "download") '("1" "true" "yes") :test #'string-equal))
+                              (slash (position #\/ relpath :from-end t)))
+                          (respond-deployment req ent content
+                                              :type "text/plain; charset=utf-8"
+                                              :attachment (when dl? (if slash (subseq relpath (1+ slash)) relpath))))
+                        (respond-deployment req ent "File not found." :response net.aserve:*response-not-found*))))
+                 ;; the dual-mode source browser: System & Files + Symbols From Memory
+                 (t (respond-deployment req ent
+                                        (source-page name record
+                                                     :view (query-value req "view")
+                                                     :file-param (query-value req "file")
+                                                     :symbol-param (query-value req "symbol"))
+                                        :type "text/html; charset=utf-8"))))
           ;; a problem with the page, the payment or the author: the way
           ;; to the house, named here and nowhere on the page itself
           ((equal what "report")

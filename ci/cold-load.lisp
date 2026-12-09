@@ -2601,6 +2601,80 @@ loaded) its page too."
                               (error "a prompt that says to stay was sent away"))
                             t)
                        (setf (symbol-value sibling) kept)))))
+          ;; THE HOUSE'S FAILURES ARE NOT THE VISITOR'S (2026-12-05): a prompt
+          ;; whose call the gate never answered, or answered 401 or 5xx,
+          ;; before anything was booked is given back -- the address's prompt
+          ;; for the day, the session's own, and the session's opening while
+          ;; the model has never answered in it; a refusal of the visitor's
+          ;; own, or a failure after tokens were booked, still counts.  An
+          ;; address of its own, so the door's caps for the others are not
+          ;; touched
+          (smoke "prompt-lab gives back a prompt and a session the house's failure cost, and only those"
+                 (lambda ()
+                   (let* ((address "198.51.100.7")
+                          (api-fn (lab '#:call-messages-api))
+                          (saved-api (fdefinition api-fn))
+                          (opened nil))
+                     (labels ((count-of (kind) (uiop:symbol-call :prompt-lab :address-count address kind))
+                              (open-one ()
+                                (let ((s (uiop:symbol-call :prompt-lab :open-session! address)))
+                                  (unless s (error "no session opened"))
+                                  (push s opened)
+                                  s))
+                              (used (s) (uiop:symbol-call :prompt-lab :prompts-used s))
+                              (prompt (s)
+                                (let ((started (uiop:symbol-call :prompt-lab :begin-prompt! s "a plate" address nil :accepted t)))
+                                  (unless (eq started :started) (error "the prompt did not start: ~s" started))
+                                  ;; its thread, give-back and all, to its end
+                                  (let ((name (format nil "prompt-lab ~a" (funcall (lab '#:session-id) s))))
+                                    (loop repeat 80
+                                          while (find name (bt:all-threads) :key #'bt:thread-name :test #'equal)
+                                          do (sleep 0.25)))))
+                              (expect (what got want)
+                                (unless (eql got want) (error "~a: ~s, not ~s" what got want)))
+                              (answer (status type &optional usage)
+                                (setf (fdefinition api-fn)
+                                      (lambda (s)
+                                        (when usage (uiop:symbol-call :prompt-lab :add-usage s usage))
+                                        (values (table "type" "error" "error" (table "type" type "message" "a stand-in"))
+                                                status)))))
+                       (unwind-protect
+                            (let ((first (open-one)))
+                              (expect "sessions after one opened" (count-of :sessions) 1)
+                              ;; the gate's key went stale: 401 before the model said a word
+                              (answer 401 "authentication_error")
+                              (prompt first)
+                              (expect "prompts after the house's 401" (count-of :prompts) 0)
+                              (expect "sessions after the house's 401" (count-of :sessions) 0)
+                              (expect "the session's prompts after the house's 401" (used first) 0)
+                              ;; the visitor's own: the gate refuses the key's allowance
+                              (answer 403 "permission_error")
+                              (prompt first)
+                              (expect "prompts after the visitor's 403" (count-of :prompts) 1)
+                              (expect "the session's prompts after the visitor's 403" (used first) 1)
+                              ;; the house failed, but after tokens were booked: it counts
+                              (answer 503 "api_error" (table "input_tokens" 1000 "output_tokens" 10))
+                              (prompt first)
+                              (expect "prompts after a 503 with tokens booked" (count-of :prompts) 2)
+                              (expect "the session's prompts after a 503 with tokens booked" (used first) 2)
+                              ;; a second session; the gate not there at all (the real call, to
+                              ;; a port nothing answers): given back, its opening too, once
+                              (setf (fdefinition api-fn) saved-api)
+                              (let ((second (open-one)))
+                                (expect "sessions after a second opened" (count-of :sessions) 1)
+                                (prompt second)
+                                (expect "prompts after no answer" (count-of :prompts) 2)
+                                (expect "sessions after no answer" (count-of :sessions) 0)
+                                (expect "the second session's prompts after no answer" (used second) 0)
+                                (answer 500 "api_error")
+                                (prompt second)
+                                (expect "prompts after a 500" (count-of :prompts) 2)
+                                (expect "sessions given back only once" (count-of :sessions) 0))
+                              t)
+                         (setf (fdefinition api-fn) saved-api)
+                         ;; the funnel's tally of these, given back: later smokes count exactly
+                         (uiop:symbol-call :prompt-lab :funnel-count! "prompts" -5)
+                         (dolist (s opened) (ignore-errors (uiop:symbol-call :prompt-lab :delete-session s))))))))
           ;; the model as files (export.lisp): every format the config
           ;; door offers answers a file that starts as its kind does --
           ;; STEP and IGES on Genworks GDL, where the box and the cylinder
@@ -2680,6 +2754,156 @@ loaded) its page too."
                                           unless ok collect label)))
                        (when failed (error "OpenUSD pricing: ~{~a~^; ~}" failed))
                        t))))
+          ;; a deployment's model is refused by its size, and the refusal
+          ;; says the size (deploy.lisp model-size-refusal, used by the
+          ;; private front's deploy door and the command line's)
+          (smoke "prompt-lab refuses a model file past the deployment limit, naming its size"
+                 (lambda ()
+                   (let* ((max (symbol-value (find-symbol (string '#:*max-model-characters*) :prompt-lab)))
+                          (why (lambda (model) (uiop:symbol-call :prompt-lab :model-size-refusal model)))
+                          (over (funcall why (make-string (1+ max) :initial-element #\a)))
+                          (failed (loop for (label ok) on
+                                        (list "the limit is 4,000,000" (eql max 4000000)
+                                              "a model at the limit taken" (null (funcall why (make-string max :initial-element #\a)))
+                                              "a 1,000,000-character model taken" (null (funcall why (make-string 1000000 :initial-element #\a)))
+                                              "one past the limit refused" (stringp over)
+                                              "the refusal names the size" (and over (search "4,000,001" over) (search "4,000,000" over))
+                                              "an empty model refused" (equal (funcall why "") "There is no model file to deploy.")
+                                              "no model refused" (equal (funcall why nil) "There is no model file to deploy."))
+                                        by #'cddr
+                                        unless ok collect label)))
+                     (when failed (error "model size: ~{~a~^; ~}" failed))
+                     t)))
+          ;; an app's work after its reply runs on the lab's threads
+          ;; (deploy.lisp BACKGROUND WORK): two at once, metered, ended by
+          ;; the deployment's drop within its grace and by the budget, an
+          ;; error ending only its run; the watch reports a thread the lab
+          ;; did not start once it lives through two looks, and never the
+          ;; timer thread of a run's own deadline
+          (smoke "prompt-lab runs an app's background work bounded, and ends it with its deployment"
+                 (lambda ()
+                   (let* ((name "ci-background")
+                          (package-name "PL-DEPLOYED-CI-BACKGROUND")
+                          (directory (format nil "/tmp/ci-background-~d/" (random 1000000)))
+                          (deployed-table (symbol-value (find-symbol (string '#:*deployed*) :prompt-lab)))
+                          (seconds (find-symbol (string '#:*background-seconds*) :prompt-lab))
+                          (budget (symbol-value seconds))
+                          (lock (bt:make-lock "ci background"))
+                          (stopped 0)
+                          (raw-done nil)
+                          (failed nil))
+                     (labels ((check (label ok) (unless ok (push label failed)))
+                              (deploy! ()
+                                (ensure-directories-exist directory)
+                                (setf (gethash name deployed-table)
+                                      (uiop:symbol-call :prompt-lab :make-session-internal
+                                                        :id name :package-name package-name :replay? t
+                                                        :owner "ci-owner" :directory directory)))
+                              (start (label function)
+                                (progv (list (find-symbol (string '#:*hosting-meter?*) :prompt-lab)) (list nil)
+                                  (uiop:symbol-call :prompt-lab :start-background-run package-name label function)))
+                              (stop? () (uiop:symbol-call :prompt-lab :lab-background-stop?))
+                              (alive? (thread) (and thread (bt:thread-alive-p thread)))
+                              ;; every loop here that waits naps a tenth of a
+                              ;; second.  Allegro CL without SMP (the Genworks GDL
+                              ;; image) returns at once from a sleep of 75 ms or
+                              ;; less and switches to no other thread, so a loop
+                              ;; napping 0.05 s there neither waits nor lets the
+                              ;; thread it waits for run
+                              (nap () (sleep 0.1))
+                              (wait (test seconds)
+                                (loop repeat (* seconds 10) until (funcall test) do (nap))
+                                (funcall test))
+                              (worker ()
+                                (loop until (stop?) do (nap))
+                                (bt:with-lock-held (lock) (incf stopped))))
+                       (unwind-protect
+                            (progn
+                              ;; the app's call names the package its file compiles in
+                              (check "lab-background takes the compiling package"
+                                     (let ((*package* (find-package :gdl-user)))
+                                       (equal (second (macroexpand-1 (list (find-symbol (string '#:lab-background) :prompt-lab) "x" 'f)))
+                                              (package-name (find-package :gdl-user)))))
+                              (check "lab-background-stop? is nil outside a run" (null (stop?)))
+                              (deploy!)
+                              (let* ((one (start "one" #'worker))
+                                     (two (start "two" #'worker))
+                                     (three (start "three" #'worker)))
+                                (check "a first run starts" (alive? one))
+                                (check "named after its deployment" (and one (search name (bt:thread-name one))))
+                                (check "a second starts" (alive? two))
+                                (check "a third refused at the limit" (null three))
+                                (sleep 0.3)
+                                (check "not asked to stop yet" (and (alive? one) (alive? two)))
+                                (let ((began (get-internal-real-time)))
+                                  (uiop:symbol-call :prompt-lab :drop-deployed! name)
+                                  (check "the drop waits less than its grace"
+                                         (< (- (get-internal-real-time) began) (* 3 internal-time-units-per-second))))
+                                (check "the drop ends both" (not (or (alive? one) (alive? two))))
+                                (check "both saw lab-background-stop?" (= stopped 2))
+                                (check "none starts once the deployment is gone" (null (start "four" #'worker))))
+                              ;; a run that asks lab-background-stop? in a loop with no
+                              ;; nap between: the asking gives the lab's other threads
+                              ;; their turn.  Where threads take turns (Allegro without
+                              ;; SMP) nothing else would for two seconds, the engine's
+                              ;; own time slice
+                              (deploy!)
+                              (let* ((began (get-internal-real-time))
+                                     (eager (start "eager" #'(lambda () (loop until (stop?))))))
+                                (sleep 0.3)
+                                (check "a run that asks with no nap holds no other thread up"
+                                       (and (alive? eager)
+                                            (< (- (get-internal-real-time) began) internal-time-units-per-second)))
+                                (uiop:symbol-call :prompt-lab :drop-deployed! name)
+                                (check "and it ends with its deployment" (not (alive? eager))))
+                              ;; the budget, and an error, on a deployment again
+                              (deploy!)
+                              (setf (symbol-value seconds) 1)
+                              (let* ((caught nil)
+                                     (slow (start "slow" #'(lambda () (sleep 30))))
+                                     (catcher (start "catches" #'(lambda ()
+                                                                    (handler-case (sleep 30) (error () nil))
+                                                                    (loop until (stop?) do (nap))
+                                                                    (setf caught t)))))
+                                (check "a run past its budget is stopped" (wait #'(lambda () (not (alive? slow))) 6))
+                                ;; the timeout is signalled from the lab's own handler,
+                                ;; past the run's: a run catching every error still ends
+                                (check "a run that catches every error still stops at its budget"
+                                       (and (wait #'(lambda () (not (alive? catcher))) 6) (not caught))))
+                              (setf (symbol-value seconds) budget)
+                              (let ((fails (start "fails" #'(lambda () (error "ci background failure")))))
+                                (check "an error ends only its run" (wait #'(lambda () (not (alive? fails))) 3))
+                                (check "an ended run is forgotten"
+                                       (wait #'(lambda ()
+                                                 (null (remove-if-not #'(lambda (run) (equal (uiop:symbol-call :prompt-lab :background-run-owner run) name))
+                                                                      (symbol-value (find-symbol (string '#:*background-runs*) :prompt-lab)))))
+                                             3)))
+                              ;; the watch: a thread of the app's own is reported; the
+                              ;; timer thread of a run's deadline, alive through the
+                              ;; same looks, is the lab's own and is not
+                              (let* ((going nil)
+                                     (watched (start "watched" #'(lambda () (setf going t) (worker))))
+                                     (raw (bt:make-thread #'(lambda () (loop until raw-done do (nap))) :name "ci raw thread")))
+                                (check "a run is going while the watch looks" (and (wait #'(lambda () going) 3) (alive? watched)))
+                                (flet ((names? (name reports) (some #'(lambda (text) (search name text)) reports))
+                                       (look () (uiop:symbol-call :prompt-lab :background-sweep!)))
+                                  (let ((looks (list (look) (look) (look))))
+                                    (check "the watch says nothing at its first look" (not (names? "ci raw thread" (first looks))))
+                                    (check "the watch reports it at its second" (names? "ci raw thread" (second looks)))
+                                    (check "and only once" (not (names? "ci raw thread" (third looks))))
+                                    (check "the watch takes a run's deadline timer for the lab's own"
+                                           (notany #'(lambda (reports) (names? "deadline" reports)) looks))))
+                                (setf raw-done t)
+                                (uiop:symbol-call :prompt-lab :drop-deployed! name)
+                                (check "the run the watch saw ends with its deployment" (not (alive? watched)))
+                                (wait #'(lambda () (not (alive? raw))) 2)))
+                         (setf (symbol-value seconds) budget raw-done t)
+                         ;; a run still going, had a check above signalled, is asked to end
+                         (ignore-errors (uiop:symbol-call :prompt-lab :drop-deployed! name))
+                         (remhash name deployed-table)
+                         (ignore-errors (uiop:delete-directory-tree (pathname directory) :validate t :if-does-not-exist :ignore))))
+                     (when failed (error "background work: ~{~a~^; ~}" (reverse failed)))
+                     t)))
           ;; the OpenUSD a lab or an app hands out is the mesh alone, never
           ;; a solid's exact boundary representation: a probe type whose
           ;; lens writes the representation it was asked for; a model with

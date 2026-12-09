@@ -104,7 +104,7 @@ TOKEN=$(tr -d ' \t\r\n' < "$TOKEN_FILE")
 # --- the file ---------------------------------------------------------------
 [ -r "$FILE" ] || die 1 "cannot read $FILE"
 BYTES=$(wc -c < "$FILE" | tr -d ' ')
-[ "$BYTES" -gt 0 ] && [ "$BYTES" -le 3000000 ] || die 5 "$FILE is empty or over 3 MB"
+[ "$BYTES" -gt 0 ] && [ "$BYTES" -le 4000000 ] || die 5 "$FILE is empty or over 4,000,000 bytes, the most a deployment takes"
 LC_ALL=C grep -q "$(printf '[\001-\010\013\014\016-\037]')" "$FILE" && die 5 "$FILE holds control characters: it is not a model file"
 grep -Eqi '\(define-object[[:space:]]+app([[:space:]]|\(|$)' "$FILE" || die 5 "not a web app: no (define-object app ...) in $FILE"
 grep -Eqi '^[[:space:]]*\(in-package' "$FILE" && die 5 "$FILE has an in-package form: the lab writes its own; take it out"
