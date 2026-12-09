@@ -42,7 +42,7 @@ considered.
 
 ## Stylesheet
 
-`css/demos-style.css` is compiled from `demos-input.css` in the `tailwind` repository by running `npm run build:demos`.
+`css/demos-style.css` is compiled from `demos-input.css` in the `tailwind` directory of the `apps` repository (`apps/tailwind/`), which assumes `demos` sits beside `apps` (`build:demos` writes to `../../demos/css/demos-style.css`). Run `npm install` first, then `npm run build:demos`.
 
 ## Issues
 

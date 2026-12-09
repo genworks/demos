@@ -422,12 +422,13 @@
               (step (getf spec :step))
               (clamped (max lo (min hi num))))
          (if (eq type :integer)
-             (let ((rounded (round clamped)))
-               ;; Intentionally snap integer parameters with :step > 1 onto the step grid (half-up).
-               (if (and (integerp step) (> step 1))
-                   (let ((snapped (+ lo (* step (floor (+ (- rounded lo) (floor step 2)) step)))))
-                     (max lo (min hi snapped)))
-                   rounded))
+             ;; Snap directly from the clamped value (half-up for :step > 1) rather than rounding twice.
+             (if (and (integerp step) (> step 1))
+                 (let* ((offset (- (rational clamped) lo))
+                        (k (floor (+ offset (/ step 2)) step))
+                        (snapped (+ lo (* step k))))
+                   (max lo (min hi snapped)))
+                 (floor (+ (rational clamped) 1/2)))
              (float clamped 1.0d0)))))))
 
 (defun format-control-value (spec val)
@@ -537,15 +538,27 @@ Returns (values model param-hash-table build-ms)."
    (min (getf (the spec) :min))
    (max (getf (the spec) :max))
    (step (getf (the spec) :step))
-   (ajax-submit-on-change? t))
+   (ajax-submit-on-change? t)
+   (last-posted-differs? nil :settable)
+   (sync-serial 0 :settable))
+  :computed-slots
+  ((sync-value-string
+    (let ((v (the value)))
+      (if (integerp v)
+          (format nil "~d" v)
+          (let ((*read-default-float-format* 'double-float))
+            (format nil "~a" (float v 1.0d0)))))))
   :functions
   ((set-actual-slot!
     (new-value)
     (let* ((spec (the spec))
-           (clamped (format-control-value spec (coerce-param-value spec new-value))))
-      (if (and (numberp new-value) (= new-value clamped))
-          (the (set-slot-if-needed! :value clamped :infer-types? nil))
-          (the (set-slot! :value clamped)))))))
+           (parsed (parse-number-string new-value))
+           (clamped (format-control-value spec (coerce-param-value spec new-value)))
+           (same? (and parsed (< (abs (- parsed clamped)) 1d-9))))
+      (the (set-slot-if-needed! :last-posted-differs? (not same?) :infer-types? nil))
+      (when (not same?)
+        (the (set-slot! :sync-serial (1+ (the sync-serial)))))
+      (the (set-slot-if-needed! :value clamped :infer-types? nil))))))
 
 (define-object showcase-menu-control (gwl:menu-form-control)
   :documentation
@@ -556,18 +569,29 @@ Returns (values model param-hash-table build-ms)."
    (default (getf (the spec) :default))
    (size 1)
    (ajax-submit-on-change? t)
+   (last-posted-differs? nil :settable)
+   (sync-serial 0 :settable)
    (choice-plist
     (loop for (val lbl) in (getf (the spec) :choices)
           append (list val lbl))))
+  :computed-slots
+  ((sync-value-string
+    (let* ((val (the value))
+           (choices (getf (the spec) :choices))
+           (hit (or (find val choices :key #'first :test (lambda (a b) (< (abs (- a b)) 1d-4)))
+                    (first choices))))
+      (format nil (the format-string) (first hit)))))
   :functions
   ((set-actual-slot!
     (new-value)
     (let* ((spec (the spec))
            (parsed (parse-number-string new-value))
-           (coerced (coerce-param-value spec new-value)))
-      (if (and parsed (< (abs (- parsed coerced)) 1d-4))
-          (the (set-slot-if-needed! :value coerced :infer-types? nil))
-          (the (set-slot! :value coerced)))))))
+           (coerced (coerce-param-value spec new-value))
+           (same? (and parsed (< (abs (- parsed coerced)) 1d-4))))
+      (the (set-slot-if-needed! :last-posted-differs? (not same?) :infer-types? nil))
+      (when (not same?)
+        (the (set-slot! :sync-serial (1+ (the sync-serial)))))
+      (the (set-slot-if-needed! :value coerced :infer-types? nil))))))
 
 (define-object showcase-ui (demos-common:demo-ui-mixin
                             gwl:session-control-mixin
@@ -601,6 +625,132 @@ derived engineering readouts, STL downloads, and live source code panes."
       (when sym (list sym))))
    (source-pane-functions nil)
 
+   ;; Keep demo-ui-mixin's delayed visual rebuild overlay without stealing active focus on Tab/Shift+Tab/Enter.
+   (busy-overlay-js "
+(function () {
+  var count = 0, overlay = null, pill = null, nonQuiet = false, timer = null;
+  var shadeMs = 450;
+  function ensureOverlay () {
+    if (overlay) return overlay;
+    overlay = document.createElement('div');
+    overlay.id = 'demo-busy-overlay';
+    overlay.setAttribute('style',
+      'position:fixed;inset:0;z-index:9999;display:none;pointer-events:none;' +
+      'background:transparent;transition:background-color 100ms;');
+    pill = document.createElement('div');
+    pill.setAttribute('style',
+      'position:absolute;top:1.25rem;left:50%;transform:translateX(-50%);' +
+      'background:#4f46e5;color:#fff;padding:0.4rem 1rem;' +
+      'border-radius:9999px;font:500 0.875rem system-ui,sans-serif;' +
+      'box-shadow:0 2px 8px rgba(0,0,0,0.25);display:none;');
+    pill.textContent = 'Rebuilding\\u2026';
+    overlay.appendChild(pill);
+    document.body.appendChild(overlay);
+    return overlay;
+  }
+  function shade () {
+    timer = null;
+    if (!overlay || overlay.style.display !== 'block') return;
+    overlay.style.background = 'rgba(249,250,251,0.55)';
+    overlay.style.backdropFilter = 'blur(1px)';
+    pill.style.display = 'block';
+  }
+  function show () {
+    var el = ensureOverlay();
+    el.style.display = 'block';
+    if (!timer) timer = setTimeout(shade, shadeMs);
+  }
+  function hide () {
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (overlay) {
+      overlay.style.display = 'none';
+      overlay.style.background = 'transparent';
+      overlay.style.backdropFilter = 'none';
+      pill.style.display = 'none';
+    }
+  }
+  var origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this._gdlAjax = typeof url === 'string' && url.indexOf('/gdlAjax') === 0;
+    return origOpen.apply(this, arguments);
+  };
+  var origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function () {
+    if (this._gdlAjax) {
+      count++;
+      if (nonQuiet) { show(); nonQuiet = false; }
+      this.addEventListener('loadend', function () {
+        count--;
+        if (count <= 0) { count = 0; hide(); }
+      });
+    }
+    return origSend.apply(this, arguments);
+  };
+  window.addEventListener('DOMContentLoaded', function () {
+    var orig = window.gdlAjax;
+    if (!orig) return;
+    window.gdlAjax = function (evt, params, asynch, quiet) {
+      if (!quiet) nonQuiet = true;
+      return orig.apply(this, arguments);
+    };
+  });
+})();
+")
+
+   (showcase-focus-js "
+(function () {
+  window.__scSyncControls = function () {
+    var box = document.getElementById('sc-control-sync');
+    if (!box) return;
+    var items = box.querySelectorAll('.sc-sync-item');
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      var id = it.getAttribute('data-id');
+      var val = it.getAttribute('data-val');
+      var serial = Number(it.getAttribute('data-serial') || '0');
+      var el = id && document.getElementById(id);
+      if (!el) continue;
+      var prevSerial = Number(el.dataset.scAppliedSerial || '0');
+      if (serial <= prevSerial) continue;
+      el.dataset.scAppliedSerial = String(serial);
+      if (el === document.activeElement &&
+          el.dataset.scLastPosted !== undefined &&
+          el.value !== el.dataset.scLastPosted) {
+        continue;
+      }
+      if (el.value !== val) {
+        el.value = val;
+        el.dataset.scLastPosted = val;
+      }
+    }
+  };
+  window.addEventListener('DOMContentLoaded', function () {
+    var form = document.getElementById('sc-controls-form');
+    if (!form) return;
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+    });
+    form.addEventListener('change', function (e) {
+      var t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT')) {
+        t.dataset.scLastPosted = t.value;
+      }
+    }, true);
+    form.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter') return;
+      var t = e.target;
+      if (t && t.tagName === 'INPUT') {
+        e.preventDefault();
+        if (t.value !== t.dataset.scLastPosted) {
+          t.dataset.scLastPosted = t.value;
+          t.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+    });
+  });
+})();
+")
+
    (additional-header-content
     (string-append
      (call-next-method)
@@ -612,7 +762,8 @@ derived engineering readouts, STL downloads, and live source code panes."
 .sc-dl-btn:hover{background:#f9fafb;border-color:#6366f1;color:#4338ca}
 .sc-dl-btn-primary{background:#4f46e5;border-color:#4f46e5;color:#fff}
 .sc-dl-btn-primary:hover{background:#4338ca;color:#fff}
-")))))
+"))
+       (:script (str (the showcase-focus-js))))))
 
    ;; Overridden from demo-ui-mixin so the pane offers X_ITE Shaded / Wireframe / Hidden line.
    (viewport-toolbar-html
@@ -659,6 +810,29 @@ derived engineering readouts, STL downloads, and live source code panes."
 
    (objects (list (the model)))
    (readouts (funcall (getf (the demo) :readouts-fn) (the model)))
+
+   (control-sync-entries
+    (loop for spec in (the param-specs)
+          for ctrl = (the (control-for-spec spec))
+          for serial = (the-object ctrl sync-serial)
+          for raw-id = (the-object ctrl id)
+          for id-str = (cond ((stringp raw-id) raw-id)
+                             ((symbolp raw-id) (symbol-name raw-id))
+                             (t (princ-to-string raw-id)))
+          when (the-object ctrl last-posted-differs?)
+            collect (list id-str
+                          (the-object ctrl sync-value-string)
+                          serial)))
+
+   (control-sync-html
+    (with-lhtml-string ()
+      (:span :id "sc-control-sync" :style "display:none"
+        (dolist (item (the control-sync-entries))
+          (destructuring-bind (id val serial) item
+            (htm (:span :class "sc-sync-item"
+                        :data-id (escape-html id)
+                        :data-val (escape-html val)
+                        :data-serial (format nil "~d" serial))))))))
 
    (export-query
     (let ((tbl (the param-values-table)))
@@ -722,6 +896,7 @@ derived engineering readouts, STL downloads, and live source code panes."
                               :content (with-lhtml-string ()
                                          (:div :class "p-6"
                                            (str (the control-form))
+                                           (str (the control-sync-section div))
                                            (str (the download-section div)))))))))
 
           (:div :class "mt-6"
@@ -737,10 +912,16 @@ derived engineering readouts, STL downloads, and live source code panes."
                                            (:pre (:code (str (escape-html source-text)))))))))))))))
 
    (control-form
-    (let ((n (length (the param-specs))))
-      (with-form-string (:class "space-y-4")
-        (dotimes (i n)
-          (htm (str (the (control-divs i) div)))))))
+    (with-form-string (:id "sc-controls-form" :class "space-y-4" :on-submit "return false;")
+      (dolist (spec (the param-specs))
+        (let* ((unit (or (getf spec :unit) ""))
+               (lo (getf spec :min))
+               (hi (getf spec :max))
+               (label (if (and lo hi)
+                          (format nil "~a (~a..~a~@[ ~a~])"
+                                  (getf spec :label) lo hi (when (plusp (length unit)) unit))
+                          (getf spec :label))))
+          (htm (str (the (param-field label (the (control-for-spec spec))))))))))
 
    (stats-row
     (with-lhtml-string ()
@@ -790,17 +971,11 @@ derived engineering readouts, STL downloads, and live source code panes."
                   :sequence (:size (length (the menu-specs)))
                   :spec (nth (the-child index) (the menu-specs)))
 
-   (control-divs :type 'gwl:base-html-div
-                 :sequence (:size (length (the param-specs)))
-                 :inner-html (let* ((spec (nth (the-child index) (the param-specs)))
-                                    (unit (or (getf spec :unit) ""))
-                                    (lo (getf spec :min))
-                                    (hi (getf spec :max))
-                                    (label (if (and lo hi)
-                                               (format nil "~a (~a..~a~@[ ~a~])"
-                                                       (getf spec :label) lo hi (when (plusp (length unit)) unit))
-                                               (getf spec :label))))
-                               (the (param-field label (the (control-for-spec spec))))))
+   (control-sync-section :type 'gwl:base-html-div
+                         :inner-html (the control-sync-html)
+                         :js-to-eval (if (the control-sync-entries)
+                                         "window.__scSyncControls && window.__scSyncControls();"
+                                         ""))
 
    (stats-section :type 'gwl:base-html-div
                   :inner-html (the stats-row))
