@@ -42,19 +42,31 @@ considered.
 
 ## Showcase browser tests
 
-Start the Showcase server locally (default port `9090`):
+`showcase/dev.lisp` loads `:showcase-demos` and calls `showcase-demos:publish-showcase-demos!` into an already-running Gendl server (it does not start HTTP or pick a port); the public Gendl images (`genworks/gendl:devo-sbcl` and `genworks/gendl:devo-ccl`) serve HTTP on port `9080`. To run the suite cleanly against a throwaway container on host port `19092` (leaving any default local `9080` server untouched):
 
-- Load `:showcase-demos` with `showcase/dev.lisp` (which calls `showcase-demos:publish-showcase-demos!`), or start a throwaway container on an alternate port (the examples below use `19092` so they do not collide with a default `9090` server).
+```sh
+docker run --rm -p 127.0.0.1:19092:9080 -v "$PWD:/src:ro" \
+  genworks/gendl:devo-sbcl bash -lc '
+    cp -r /src /tmp/demos && cd /opt/gendl && \
+    ./gdl/program/gdl-sbcl --no-sysinit --no-userinit --non-interactive \
+      --eval "(gdl:load-quicklisp)" \
+      --eval "(pushnew #P\"/tmp/demos/\" ql:*local-project-directories* :test #'\''equalp)" \
+      --eval "(ql:quickload :showcase-demos)" \
+      --eval "(showcase-demos:start-showcase-server :port 9080)" \
+      --eval "(loop (sleep 60))"'
+```
 
-Prerequisites: **Node 22+** and a Chromium binary (`chromium`, `chromium-browser`, or `google-chrome`).
+For CCL, substitute `genworks/gendl:devo-ccl` and `./gdl/program/gdl-ccl -n -b`.
 
-Run all browser regression checks:
+Prerequisites: **Node 22.4+** (uses the global `WebSocket` client) and a Chromium binary (`chromium`, `chromium-browser`, or `google-chrome`).
+
+Run all browser regression checks (default `SHOWCASE_URL` is `http://127.0.0.1:9080`):
 
 ```sh
 SHOWCASE_URL=http://127.0.0.1:19092 node ci/showcase-browser-test.mjs
 ```
 
-Run a subset with `--only=...` (for example `enter-retype`, `lost-reply-after-apply`, `lost-post-unfocused`, `enter-tab-once`, `slow-reply-no-abort`, `queued-click-offsets`, `rapid-table`).
+Run a subset with `--only=...` (for example `enter-retype`, `lost-reply-after-apply`, `resend-focused-editing`, `lost-post-unfocused`, `enter-tab-once`, `slow-reply-no-abort`, `queued-click-offsets`, `rapid-table`).
 
 ## Stylesheet
 

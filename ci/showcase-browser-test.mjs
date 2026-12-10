@@ -9,13 +9,14 @@
  *
  * Headless Chromium browser regression test for Showcase interactive controls.
  *
- * Prerequisites: Node 22+ and a Chromium binary (chromium, chromium-browser, or google-chrome).
- * Server: run showcase/dev.lisp locally (defaults to port 9090) or start a throwaway test
- * container on another port (the examples use 19092 to avoid colliding with a default 9090 server).
+ * Prerequisites: Node 22.4+ (global WebSocket) and a Chromium binary (chromium, chromium-browser, or google-chrome).
+ * Server: showcase/dev.lisp loads and publishes :showcase-demos into an existing Gendl server
+ * without starting HTTP or choosing a port; the public Gendl images serve HTTP on port 9080.
+ * See README.md for the throwaway container command (mapping container 9080 to host 19092).
  *
  * Usage:
  *   SHOWCASE_URL=http://127.0.0.1:19092 node ci/showcase-browser-test.mjs
- *   SHOWCASE_URL=http://127.0.0.1:19092 node ci/showcase-browser-test.mjs --only=enter-retype,lost-reply-after-apply
+ *   SHOWCASE_URL=http://127.0.0.1:19092 node ci/showcase-browser-test.mjs --only=enter-retype,lost-reply-after-apply,resend-focused-editing
  */
 
 import { spawn } from 'node:child_process';
@@ -23,7 +24,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import assert from 'node:assert/strict';
 
-const BASE = (process.env.SHOWCASE_URL || 'http://127.0.0.1:9090').replace(/\/+$/, '');
+const BASE = (process.env.SHOWCASE_URL || 'http://127.0.0.1:9080').replace(/\/+$/, '');
 const ONLY_ARG = process.argv.find((a) => a.startsWith('--only='));
 const ONLY = ONLY_ARG ? new Set(ONLY_ARG.slice(7).split(',').map((s) => s.trim()).filter(Boolean)) : null;
 const want = (tag) => !ONLY || ONLY.has(tag);
@@ -354,7 +355,8 @@ async function testInflightTimeout(cdp) {
     if (ev.request.url.includes('/gdlAjax')) {
       hungCount++;
       if (hungCount === 1) {
-        // Hold first request so client-side timeout aborts it before server sees it
+        // Restore default timeout for subsequent posts before holding request #1
+        await cdp.evalJS('window.__scInFlightTimeoutMs = 120000').catch(() => {});
         return;
       }
       await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
@@ -386,13 +388,15 @@ async function testInflightTimeout(cdp) {
   await reloadAndWait(cdp);
   const s0After = await readState(cdp, 0, 'disc_diameter');
   const s2After = await readState(cdp, 2, 'vane_count');
-  assert.equal(hungCount, 3, `Expected hung request + queued vane + automatic resend (3 requests), got ${hungCount}`);
-  assert.equal(Number(s0.field), 350, `Timeout drain expected field0=350, got ${s0.field}`);
-  assert.equal(Number(s0.stlVal), 350, `STL after timeout expected disc_diameter=350, got ${s0.stlVal}`);
-  assert.equal(Number(s0After.field), 350, `Reload after timeout expected disc_diameter=350, got ${s0After.field}`);
-  assert.equal(Number(s2.field), 28, `Timeout drain expected vane=28, got ${s2.field}`);
-  assert.equal(Number(s2After.field), 28, `Reload after timeout expected vane=28, got ${s2After.field}`);
-  assert.equal(Number(s2After.stlVal), 28, `STL after timeout expected vane=28, got ${s2After.stlVal}`);
+  const failures = [];
+  if (Number(s0.field) !== 350) failures.push(`field0=${s0.field}!=350`);
+  if (Number(s0.stlVal) !== 350) failures.push(`stl0=${s0.stlVal}!=350`);
+  if (Number(s0After.field) !== 350) failures.push(`reload0=${s0After.field}!=350`);
+  if (Number(s2.field) !== 28) failures.push(`vane=${s2.field}!=28`);
+  if (Number(s2After.field) !== 28) failures.push(`reloadVane=${s2After.field}!=28`);
+  if (Number(s2After.stlVal) !== 28) failures.push(`stlVane=${s2After.stlVal}!=28`);
+  if (hungCount !== 3) failures.push(`requests=${hungCount}!=3`);
+  assert.equal(failures.length, 0, `INFLIGHT_TIMEOUT_FAIL: ${failures.join(', ')}`);
   console.log(`INFLIGHT_TIMEOUT_PASS: disc=${s0After.field}/${s0.stlVal} vane=${s2After.field}/${s2After.stlVal} requests=${hungCount}`);
 }
 
@@ -411,6 +415,7 @@ async function testLostPostResend(cdp) {
   });
   await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/gdlAjax*', requestStage: 'Request' }] });
 
+  const failures = [];
   try {
     await focusField(cdp, 0);
     await selectAndType(cdp, '330');
@@ -419,8 +424,8 @@ async function testLostPostResend(cdp) {
     await cdp.send('Fetch.disable');
 
     const mid = await readState(cdp, 0, 'disc_diameter');
-    assert.equal(Number(mid.field), 330, 'Field must keep typed 330 after failed post and retry');
-    assert.equal(Number(mid.stlVal), 310, `STL must still reflect model 310 after failed attempts, got ${mid.stlVal}`);
+    if (Number(mid.field) !== 330) failures.push(`midField=${mid.field}!=330`);
+    if (Number(mid.stlVal) !== 310) failures.push(`midStl=${mid.stlVal}!=310`);
 
     // Now press Enter on the same field without editing; unknown state must resend 330
     await focusField(cdp, 0);
@@ -435,21 +440,43 @@ async function testLostPostResend(cdp) {
   const end = await readState(cdp, 0, 'disc_diameter');
   await reloadAndWait(cdp);
   const rel = await readState(cdp, 0, 'disc_diameter');
-  assert.equal(postsTotal, 3, `Expected initial + auto-retry + manual Enter resend (3 posts), got ${postsTotal}`);
-  assert.equal(Number(end.stlVal), 330, `STL after Enter resend expected 330, got ${end.stlVal}`);
-  assert.equal(Number(rel.field), 330, `Reload after Enter resend expected 330, got ${rel.field}`);
+  if (Number(end.field) !== 330) failures.push(`endField=${end.field}!=330`);
+  if (Number(end.stlVal) !== 330) failures.push(`endStl=${end.stlVal}!=330`);
+  if (Number(rel.field) !== 330) failures.push(`reloadField=${rel.field}!=330`);
+  if (postsTotal !== 3) failures.push(`posts=${postsTotal}!=3`);
+  assert.equal(failures.length, 0, `LOST_POST_RESEND_FAIL: ${failures.join(', ')}`);
   console.log(`LOST_POST_RESEND_PASS: posts=${postsTotal} stl=${end.stlVal} reload=${rel.field}`);
+}
+
+async function readViewSnapshot(cdp) {
+  return cdp.evalJS(`(() => {
+    var readCard = Array.from(document.querySelectorAll('h3'))
+      .find((h) => h.textContent.includes('Live Derived Engineering Readouts'))
+      ?.closest('div.bg-white');
+    var vpBox = document.querySelector('div[style*="height: 540px"]');
+    var vpEl = document.querySelector('x3d-canvas') || document.querySelector('[id$="-x-ite-section"]');
+    var prev = window.__scTrackedVpEl || null;
+    var changed = Boolean(prev && vpEl && prev !== vpEl);
+    window.__scTrackedVpEl = vpEl || null;
+    return {
+      readouts: readCard ? readCard.innerText.replace(/\s+/g, ' ').trim() : '',
+      vpHtml: vpBox ? vpBox.innerHTML : '',
+      vpNodeChanged: changed,
+    };
+  })()`);
 }
 
 async function testLostReplyAfterApply(cdp) {
   // Cases 1-3: Reply lost AFTER server applied 330, then visitor sets field back to 310 (Tab / Enter).
   // Intercept at Response stage so the server always receives and applies 330 before the failure.
-  // Test both 1-drop (retry allowed, then reset to 310) and 2-drop (retry reply also lost, then reset to 310).
+  // Test both 1-drop (retry updates field, STL link, readouts, and viewport; then reset to 310)
+  // and 2-drop (retry reply also lost, then reset to 310).
   const results = [];
   const failures = [];
   for (const kind of ['timeout', 'reset', '502']) {
     for (const dropBudgetStart of [1, 2]) {
       await openDemo(cdp, 'ventilated-disc-brake');
+      const initSnap = await readViewSnapshot(cdp);
       if (kind === 'timeout') await cdp.evalJS('window.__scInFlightTimeoutMs = 1200');
       let dropBudget = dropBudgetStart;
       const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
@@ -460,6 +487,9 @@ async function testLostReplyAfterApply(cdp) {
         if (dropBudget > 0) {
           dropBudget--;
           if (kind === 'timeout') {
+            if (dropBudget === 0) {
+              await cdp.evalJS('window.__scInFlightTimeoutMs = 120000').catch(() => {});
+            }
             // Hold Response indefinitely so browser aborts after server applied 330
             return;
           }
@@ -486,6 +516,16 @@ async function testLostReplyAfterApply(cdp) {
         await selectAndType(cdp, '330');
         await pressKey(cdp, kind === '502' ? 'Enter' : 'Tab', kind === '502' ? 'Enter' : 'Tab', kind === '502' ? 13 : 9);
         await waitAjaxIdle(cdp, 20000);
+
+        if (dropBudgetStart === 1) {
+          const mid = await readState(cdp, 0, 'disc_diameter');
+          const midSnap = await readViewSnapshot(cdp);
+          if (Number(mid.field) !== 330 || Number(mid.stlVal) !== 330 ||
+              midSnap.readouts === initSnap.readouts ||
+              (!midSnap.vpNodeChanged && midSnap.vpHtml === initSnap.vpHtml)) {
+            failures.push(`${kind}x1-resend(field=${mid.field},stl=${mid.stlVal},readoutsSame=${midSnap.readouts === initSnap.readouts},vpChanged=${midSnap.vpNodeChanged || midSnap.vpHtml !== initSnap.vpHtml})`);
+          }
+        }
 
         // Visitor now sets the field back to its earlier value 310
         await focusField(cdp, 0);
@@ -515,6 +555,82 @@ async function testLostReplyAfterApply(cdp) {
   console.log(`LOST_REPLY_AFTER_APPLY_PASS: ${results.join(' ')}`);
 }
 
+async function testResendFocusedEditing(cdp) {
+  // Type 330 + Tab -> Shift+Tab back, select all, type '3' -> initial 330 reply lost after apply:
+  // automatic resend must NOT post half-typed '3' or overwrite focused field; typing '50' + Tab posts 350 once.
+  const results = [];
+  for (const kind of ['reset', '502']) {
+    await openDemo(cdp, 'ventilated-disc-brake');
+    await installAjaxProbe(cdp);
+    const field0Id = await cdp.evalJS('document.querySelectorAll(\'#sc-controls-form input[type="number"]\')[0].id');
+    let heldId = null;
+    let pausedFirst = false;
+    const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
+      if (ev.request.url.includes('/gdlAjax') && !pausedFirst) {
+        pausedFirst = true;
+        heldId = ev.requestId;
+        return;
+      }
+      await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+    });
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/gdlAjax*', requestStage: 'Response' }] });
+
+    try {
+      await focusField(cdp, 0);
+      await selectAndType(cdp, '330');
+      await pressKey(cdp, 'Tab', 'Tab', 9);
+      await waitFor(async () => ({ ok: Boolean(heldId) }), 'true', 10000, `${kind} 330 response paused`);
+
+      // Shift+Tab back into field 0, select all, type '3' while 330 response is still pending
+      await pressKey(cdp, 'Tab', 'Tab', 9, 8);
+      const backActive = await cdp.evalJS('document.activeElement?.id || null');
+      assert.equal(backActive, field0Id, `Shift+Tab expected focus on ${field0Id}, got ${backActive}`);
+      await selectAndType(cdp, '3');
+
+      if (kind === 'reset') {
+        await cdp.send('Fetch.failRequest', { requestId: heldId, errorReason: 'ConnectionReset' }).catch(() => {});
+      } else {
+        await cdp.send('Fetch.fulfillRequest', {
+          requestId: heldId,
+          responseCode: 502,
+          responseHeaders: [{ name: 'Content-Type', value: 'text/plain' }],
+          body: Buffer.from('Bad Gateway').toString('base64'),
+        }).catch(() => {});
+      }
+      await sleep(450);
+
+      const mid = await readState(cdp, 0, 'disc_diameter');
+      const midPosts = await cdp.evalJS('window.__scProbe.total');
+      assert.equal(mid.activeId, field0Id, `${kind}: focus left field0 during dropped reply (${mid.activeId})`);
+      assert.equal(mid.field, '3', `${kind}: focused field overwritten during edit (${mid.field})`);
+      assert.equal(midPosts, 1, `${kind}: auto-resend fired while visitor was editing (${midPosts} posts)`);
+
+      for (const ch of '50') {
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', text: ch, unmodifiedText: ch, key: ch });
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch });
+      }
+      await pressKey(cdp, 'Tab', 'Tab', 9);
+      await waitAjaxIdle(cdp, 20000);
+      await cdp.send('Fetch.disable');
+    } finally {
+      offFetch();
+      await cdp.send('Fetch.disable').catch(() => {});
+    }
+
+    const postsTotal = await cdp.evalJS('window.__scProbe.total');
+    const pre = await readState(cdp, 0, 'disc_diameter');
+    await reloadAndWait(cdp);
+    const rel = await readState(cdp, 0, 'disc_diameter');
+    assert.equal(postsTotal, 2, `${kind}: expected 1 initial (330) + 1 final (350) post, got ${postsTotal}`);
+    assert.equal(Number(pre.field), 350, `${kind}: expected field=350, got ${pre.field}`);
+    assert.equal(Number(pre.stlVal), 350, `${kind}: expected stl=350, got ${pre.stlVal}`);
+    assert.equal(Number(rel.field), 350, `${kind}: expected reload field=350, got ${rel.field}`);
+    assert.equal(Number(rel.stlVal), 350, `${kind}: expected reload stl=350, got ${rel.stlVal}`);
+    results.push(`${kind}=${pre.field}/${pre.stlVal}/${rel.field}(${postsTotal}p)`);
+  }
+  console.log(`RESEND_FOCUSED_EDITING_PASS: ${results.join(' ')}`);
+}
+
 async function testLostPostUnfocused(cdp) {
   // Cases 4 & 5: Post lost BEFORE reaching server while focus already moved away; visitor never returns to field 0.
   const results = [];
@@ -534,7 +650,8 @@ async function testLostPostUnfocused(cdp) {
           await cdp.send('Fetch.failRequest', { requestId: ev.requestId, errorReason: 'ConnectionReset' }).catch(() => {});
           return;
         }
-        // mode === 'timeout': hold Request so client timeout aborts before reaching server
+        // Restore default timeout so only request #1 aborts at 1200 ms and the automatic resend has full timeout
+        await cdp.evalJS('window.__scInFlightTimeoutMs = 120000').catch(() => {});
         return;
       }
       await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
@@ -615,7 +732,8 @@ async function testSlowReplyNoAbort(cdp) {
   await installAjaxProbe(cdp);
   const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
     if (ev.request.url.includes('/gdlAjax')) {
-      await sleep(2200);
+      // Hold past 45 s so the test distinguishes 120 s from the old 45 s abort
+      await sleep(47000);
     }
     await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
   });
@@ -625,7 +743,7 @@ async function testSlowReplyNoAbort(cdp) {
     await focusField(cdp, 0);
     await selectAndType(cdp, '330');
     await pressKey(cdp, 'Tab', 'Tab', 9);
-    await waitAjaxIdle(cdp, 15000);
+    await waitAjaxIdle(cdp, 65000);
     await cdp.send('Fetch.disable');
   } finally {
     offFetch();
@@ -639,7 +757,7 @@ async function testSlowReplyNoAbort(cdp) {
   assert.equal(postsTotal, 1, `Slow reply should complete in 1 post without aborting, got ${postsTotal}`);
   assert.equal(Number(pre.stlVal), 330, `Slow reply STL expected 330, got ${pre.stlVal}`);
   assert.equal(Number(rel.field), 330, `Slow reply reload expected 330, got ${rel.field}`);
-  console.log(`SLOW_REPLY_NO_ABORT_PASS: timeoutMs=${defaultMs} posts=${postsTotal} reload=${rel.field}`);
+  console.log(`SLOW_REPLY_NO_ABORT_PASS: holdMs=47000 timeoutMs=${defaultMs} posts=${postsTotal} reload=${rel.field}`);
 }
 
 async function testQueuedClickOffsets(cdp) {
@@ -886,6 +1004,7 @@ try {
   if (want('inflight-timeout')) await testInflightTimeout(cdp);
   if (want('lost-post')) await testLostPostResend(cdp);
   if (want('lost-reply-after-apply')) await testLostReplyAfterApply(cdp);
+  if (want('resend-focused-editing')) await testResendFocusedEditing(cdp);
   if (want('lost-post-unfocused')) await testLostPostUnfocused(cdp);
   if (want('enter-tab-once')) await testEnterTabOnce(cdp);
   if (want('slow-reply-no-abort')) await testSlowReplyNoAbort(cdp);

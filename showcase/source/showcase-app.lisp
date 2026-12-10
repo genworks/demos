@@ -557,11 +557,15 @@ Returns (values model param-hash-table build-ms)."
     (let* ((spec (the spec))
            (parsed (parse-number-string new-value))
            (clamped (format-control-value spec (coerce-param-value spec new-value)))
-           (same? (and parsed (< (abs (- parsed clamped)) 1d-9))))
+           (same? (and parsed (< (abs (- parsed clamped)) 1d-9)))
+           (unchanged? (and (numberp (the value))
+                            (< (abs (- (the value) clamped)) 1d-9))))
       (the (set-slot-if-needed! :last-posted-differs? (not same?) :infer-types? nil))
       (when (not same?)
         (the (set-slot! :sync-serial (1+ (the sync-serial)))))
-      (the (set-slot-if-needed! :value clamped :infer-types? nil))))))
+      (if unchanged?
+          (the root (bump-view-refresh!))
+          (the (set-slot-if-needed! :value clamped :infer-types? nil)))))))
 
 (define-object showcase-menu-control (gwl:menu-form-control)
   :documentation
@@ -590,11 +594,26 @@ Returns (values model param-hash-table build-ms)."
     (let* ((spec (the spec))
            (parsed (parse-number-string new-value))
            (coerced (coerce-param-value spec new-value))
-           (same? (and parsed (< (abs (- parsed coerced)) 1d-4))))
+           (same? (and parsed (< (abs (- parsed coerced)) 1d-4)))
+           (unchanged? (and (numberp (the value))
+                            (< (abs (- (the value) coerced)) 1d-4))))
       (the (set-slot-if-needed! :last-posted-differs? (not same?) :infer-types? nil))
       (when (not same?)
         (the (set-slot! :sync-serial (1+ (the sync-serial)))))
-      (the (set-slot-if-needed! :value coerced :infer-types? nil))))))
+      (if unchanged?
+          (the root (bump-view-refresh!))
+          (the (set-slot-if-needed! :value coerced :infer-types? nil)))))))
+
+(define-object showcase-view-control (gwl:menu-form-control)
+  :documentation
+  (:description "View selector form control that refreshes the viewport when a resent selection matches the current value."
+   :author "Genworks International")
+  :functions
+  ((set-actual-slot!
+    (new-value)
+    (if (equalp new-value (the value))
+        (the root (bump-view-refresh!))
+        (the (set-slot-if-needed! :value new-value :infer-types? nil))))))
 
 (define-object showcase-ui (demos-common:demo-ui-mixin
                             gwl:session-control-mixin
@@ -611,7 +630,8 @@ derived engineering readouts, STL downloads, and live source code panes."
    (view-projection-vector
     (destructuring-bind (hx hy hz) (getf (the demo) :hero-view)
       (unitize-vector (make-vector hx hy hz))))
-   (graphics-format-default :x-ite))
+   (graphics-format-default :x-ite)
+   (view-refresh-serial 0 :settable))
 
   :computed-slots
   ((demo (or (find-showcase-demo (the demo-slug))
@@ -632,7 +652,8 @@ derived engineering readouts, STL downloads, and live source code panes."
    ;; serialize non-quiet /gdlAjax control posts through a single-flight coalescing queue (latest per field),
    ;; compute click offsets relative to the enclosing container at click time so DOM replacement cannot lose them,
    ;; bound stalled requests at 120 s (well above slowest model rebuilds), treat server state as unknown and
-   ;; auto-resend once when a reply fails or times out, and drop queued un-dispatched edits on reload.
+   ;; auto-resend once when a reply fails or times out (unless the visitor is actively editing that focused field),
+   ;; and drop queued un-dispatched edits on reload.
    (busy-overlay-js "
 (function () {
   var count = 0, overlay = null, pill = null, timer = null;
@@ -751,6 +772,11 @@ derived engineering readouts, STL downloads, and live source code panes."
       if (job.autoRetryCtrlId) {
         var retryEl = document.getElementById(job.autoRetryCtrlId);
         if (retryEl && retryEl.isConnected) {
+          if (retryEl === document.activeElement &&
+              typeof job.failedPostedVal === 'string' &&
+              retryEl.value !== job.failedPostedVal) {
+            continue;
+          }
           dispatchingRetry = true;
           try {
             retryEl.dispatchEvent(new Event('change', { bubbles: true }));
@@ -821,12 +847,16 @@ derived engineering readouts, STL downloads, and live source code panes."
                   el.dataset.scLastSubmitted = reqPostedVal;
                 }
               } else {
-                // Reply failed or timed out: server state is now unknown; resend current value once when queue frees.
+                // Reply failed or timed out: server state is now unknown; resend once when queue frees (skipped in drainQueue if visitor is editing focused field).
                 delete el.dataset.scLastSubmitted;
                 if (!pendingQueue.has('id:' + reqCtrlId)) {
                   delete el.dataset.scLastPosted;
                   if (!reqIsRetry) {
-                    pendingQueue.set('id:' + reqCtrlId, { autoRetryCtrlId: reqCtrlId, isRetry: true });
+                    pendingQueue.set('id:' + reqCtrlId, {
+                      autoRetryCtrlId: reqCtrlId,
+                      failedPostedVal: reqPostedVal,
+                      isRetry: true
+                    });
                   }
                 }
               }
@@ -1006,6 +1036,7 @@ derived engineering readouts, STL downloads, and live source code panes."
    ;; The View <select> sits outside viewport-area so replies do not replace it or drop its focus.
    (viewport-toolbar-html
     (with-lhtml-string ()
+      (progn (the view-refresh-serial) nil)
       (:div :class "absolute right-1 top-1 z-10 flex overflow-hidden rounded bg-white/80 text-xs shadow backdrop-blur select-none"
         (dolist (choice '((:x-ite "Shaded") (:svg "Wireframe") (:hidden-line "Hidden line")))
           (let ((active? (eql (first choice) (the graphics-format))))
@@ -1163,6 +1194,7 @@ derived engineering readouts, STL downloads, and live source code panes."
 
    (stats-row
     (with-lhtml-string ()
+      (progn (the view-refresh-serial) nil)
       (:div :class "bg-white rounded-lg shadow-lg overflow-hidden"
         (:div :class "px-6 py-4 bg-gray-50 border-b border-gray-200"
           (:h3 :class "text-lg font-medium text-gray-900" "Live Derived Engineering Readouts"))
@@ -1178,10 +1210,12 @@ derived engineering readouts, STL downloads, and live source code panes."
                                      (str (escape-html u))))))))))))))
 
    (download-buttons
-    (let* ((slug (getf (the demo) :slug))
+    (let* ((refresh-serial (the view-refresh-serial))
+           (slug (getf (the demo) :slug))
            (prefix (or demos-common:*url-prefix* ""))
            (qs (the export-query))
            (stl-ok? (stl-export-available?)))
+      (declare (ignore refresh-serial))
       (flet ((dl (ext)
                (format nil "~a/demo/~a/export.~a?~a" prefix slug ext qs)))
         (with-lhtml-string ()
@@ -1195,13 +1229,29 @@ derived engineering readouts, STL downloads, and live source code panes."
                 "Exports reflect your live parameter values from Gendl's native STL lens.")))))))
 
   :functions
-  ((control-for-spec (spec)
+  ((bump-view-refresh!
+    ()
+    (the (set-slot! :view-refresh-serial (1+ (the view-refresh-serial)))))
+
+   (control-for-spec (spec)
      (if (eq (getf spec :type) :select)
          (the (menu-controls (or (position spec (the menu-specs) :test #'eq) 0)))
          (the (number-controls (or (position spec (the number-specs) :test #'eq) 0))))))
 
   :objects
-  ((number-controls :type 'showcase-number-control
+  ((view-control :type 'showcase-view-control
+                 :default (the view-projection-key)
+                 :size 1
+                 :ajax-submit-on-change? t
+                 :class "cursor-pointer text-xs text-gray-700"
+                 :style "background:transparent;border:0;padding:0 0 0 0.25rem"
+                 :choice-plist (list (the view-projection-key) "Default"
+                                     :trimetric "Trimetric"
+                                     :front "Front" :rear "Rear"
+                                     :left "Left" :right "Right"
+                                     :top "Top" :bottom "Bottom"))
+
+   (number-controls :type 'showcase-number-control
                     :sequence (:size (length (the number-specs)))
                     :spec (nth (the-child index) (the number-specs)))
 
