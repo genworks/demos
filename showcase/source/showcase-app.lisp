@@ -630,16 +630,18 @@ derived engineering readouts, STL downloads, and live source code panes."
 
    ;; Keep demo-ui-mixin's delayed visual rebuild overlay without stealing active focus on Tab/Shift+Tab/Enter,
    ;; serialize non-quiet /gdlAjax control posts through a single-flight coalescing queue (latest per field),
-   ;; preserve click offsets on queued replay, bound in-flight hangs with a timeout, and confirm submission only
-   ;; when the reply succeeds (reloading while a post is in flight drops queued un-dispatched edits cleanly).
+   ;; compute click offsets relative to the enclosing container at click time so DOM replacement cannot lose them,
+   ;; bound stalled requests at 120 s (well above slowest model rebuilds), treat server state as unknown and
+   ;; auto-resend once when a reply fails or times out, and drop queued un-dispatched edits on reload.
    (busy-overlay-js "
 (function () {
   var count = 0, overlay = null, pill = null, timer = null;
   var inFlight = false, nextNonQuietXhr = false, seq = 0;
   var inFlightCtrlId = null, inFlightPostedVal = null, inFlightSyncSerial = 0;
+  var inFlightIsRetry = false, dispatchingRetry = false;
   var pendingQueue = new Map();
   var shadeMs = 450;
-  var DEFAULT_TIMEOUT_MS = 45000;
+  var DEFAULT_TIMEOUT_MS = 120000;
   function inFlightTimeoutMs () {
     return (typeof window.__scInFlightTimeoutMs === 'number' && window.__scInFlightTimeoutMs > 0)
       ? window.__scInFlightTimeoutMs
@@ -689,11 +691,23 @@ derived engineering readouts, STL downloads, and live source code panes."
     if (t && t.id && (t.tagName === 'INPUT' || t.tagName === 'SELECT')) return t;
     return null;
   }
+  function elemOffset (e) {
+    var x = 0, y = 0;
+    while (e) { x += e.offsetLeft || 0; y += e.offsetTop || 0; e = e.offsetParent; }
+    return { x: x, y: y };
+  }
   function snapshotEvt (evt) {
     if (!evt || !evt.target) return null;
     var tgt = evt.target.nodeType === 1 ? evt.target : evt.target.parentElement;
-    if (!tgt) return null;
-    return { target: tgt, clientX: evt.clientX, clientY: evt.clientY };
+    if (!tgt || !tgt.isConnected) return null;
+    var box = tgt;
+    while (box && box.tagName !== 'DIV' && box.tagName !== 'BODY') box = box.parentNode;
+    if (!box) return null;
+    var pos = elemOffset(box);
+    var ox = (typeof evt.clientX === 'number') ? (evt.clientX - pos.x) : undefined;
+    var oy = (typeof evt.clientY === 'number') ? (evt.clientY - pos.y) : undefined;
+    if (ox === undefined || oy === undefined) return null;
+    return { target: { tagName: 'DIV', offsetLeft: 0, offsetTop: 0, offsetParent: null }, clientX: ox, clientY: oy };
   }
   function postKey (evt, params) {
     var t = controlTarget(evt);
@@ -706,11 +720,12 @@ derived engineering readouts, STL downloads, and live source code panes."
     return 'seq:' + (++seq);
   }
   var origGdlAjax = null;
-  function sendImmediate (evt, params, asynch, quiet, ctrlId, postedVal) {
+  function sendImmediate (evt, params, asynch, quiet, ctrlId, postedVal, isRetry) {
     inFlight = true;
     nextNonQuietXhr = true;
     inFlightCtrlId = ctrlId || null;
     inFlightPostedVal = postedVal;
+    inFlightIsRetry = Boolean(isRetry);
     var el = inFlightCtrlId ? document.getElementById(inFlightCtrlId) : null;
     inFlightSyncSerial = el ? Number(el.dataset.scAppliedSerial || '0') : 0;
     show();
@@ -723,6 +738,7 @@ derived engineering readouts, STL downloads, and live source code panes."
         inFlightCtrlId = null;
         inFlightPostedVal = null;
         inFlightSyncSerial = 0;
+        inFlightIsRetry = false;
         if (count === 0 && pendingQueue.size === 0) hide();
       }
     }
@@ -732,10 +748,19 @@ derived engineering readouts, STL downloads, and live source code panes."
       var first = pendingQueue.entries().next().value;
       pendingQueue.delete(first[0]);
       var job = first[1];
-      var replayEvt = (job.evtSnap && job.evtSnap.target && job.evtSnap.target.isConnected)
-        ? job.evtSnap
-        : null;
-      sendImmediate(replayEvt, job.params, job.asynch, job.quiet, job.ctrlId, job.postedVal);
+      if (job.autoRetryCtrlId) {
+        var retryEl = document.getElementById(job.autoRetryCtrlId);
+        if (retryEl && retryEl.isConnected) {
+          dispatchingRetry = true;
+          try {
+            retryEl.dispatchEvent(new Event('change', { bubbles: true }));
+          } finally {
+            dispatchingRetry = false;
+          }
+        }
+        continue;
+      }
+      sendImmediate(job.evtSnap || null, job.params, job.asynch, job.quiet, job.ctrlId, job.postedVal, false);
     }
   }
   window.__scHasPendingPost = function (id) {
@@ -759,7 +784,7 @@ derived engineering readouts, STL downloads, and live source code panes."
       var xhr = this;
       count++;
       var isQ = false;
-      var reqCtrlId = null, reqPostedVal = null, reqSyncSerial = 0;
+      var reqCtrlId = null, reqPostedVal = null, reqSyncSerial = 0, reqIsRetry = false;
       var reqTimer = null;
       if (nextNonQuietXhr) {
         isQ = true;
@@ -768,6 +793,7 @@ derived engineering readouts, STL downloads, and live source code panes."
         reqCtrlId = inFlightCtrlId;
         reqPostedVal = inFlightPostedVal;
         reqSyncSerial = inFlightSyncSerial;
+        reqIsRetry = inFlightIsRetry;
         var tMs = inFlightTimeoutMs();
         if (this._isAsync) {
           try { this.timeout = tMs; } catch (e) {}
@@ -794,8 +820,15 @@ derived engineering readouts, STL downloads, and live source code panes."
                 if (Number(el.dataset.scAppliedSerial || '0') === reqSyncSerial) {
                   el.dataset.scLastSubmitted = reqPostedVal;
                 }
-              } else if (!pendingQueue.has('id:' + reqCtrlId) && el.dataset.scLastSubmitted !== undefined) {
-                el.dataset.scLastPosted = el.dataset.scLastSubmitted;
+              } else {
+                // Reply failed or timed out: server state is now unknown; resend current value once when queue frees.
+                delete el.dataset.scLastSubmitted;
+                if (!pendingQueue.has('id:' + reqCtrlId)) {
+                  delete el.dataset.scLastPosted;
+                  if (!reqIsRetry) {
+                    pendingQueue.set('id:' + reqCtrlId, { autoRetryCtrlId: reqCtrlId, isRetry: true });
+                  }
+                }
               }
             }
           }
@@ -803,6 +836,7 @@ derived engineering readouts, STL downloads, and live source code panes."
           inFlightCtrlId = null;
           inFlightPostedVal = null;
           inFlightSyncSerial = 0;
+          inFlightIsRetry = false;
         }
         if (count === 0 && pendingQueue.size === 0) hide();
         if (!inFlight && pendingQueue.size > 0) setTimeout(drainQueue, 0);
@@ -819,7 +853,7 @@ derived engineering readouts, STL downloads, and live source code panes."
       var ct = controlTarget(evt);
       var ctrlId = ct ? ct.id : null;
       var postedVal = ct ? ct.value : null;
-      if (inFlight || pendingQueue.size > 0) {
+      if (!dispatchingRetry && (inFlight || pendingQueue.size > 0)) {
         pendingQueue.set(key, {
           params: params,
           asynch: asynch,
@@ -831,7 +865,7 @@ derived engineering readouts, STL downloads, and live source code panes."
         show();
         return;
       }
-      return sendImmediate(evt, params, asynch, quiet, ctrlId, postedVal);
+      return sendImmediate(evt, params, asynch, quiet, ctrlId, postedVal, dispatchingRetry);
     };
   });
 })();
@@ -898,9 +932,13 @@ derived engineering readouts, STL downloads, and live source code panes."
       if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT')) {
         var busyForField = (window.__scIsInFlightFor && window.__scIsInFlightFor(t.id)) ||
                            (window.__scHasPendingPost && window.__scHasPendingPost(t.id));
-        if (!busyForField &&
-            t.dataset.scPendingSync === undefined &&
-            t.value === t.dataset.scLastSubmitted) {
+        if (busyForField) {
+          if (t.value === t.dataset.scLastPosted) {
+            e.stopPropagation();
+            return;
+          }
+        } else if (t.dataset.scPendingSync === undefined &&
+                   t.value === t.dataset.scLastSubmitted) {
           e.stopPropagation();
           return;
         }
@@ -926,7 +964,7 @@ derived engineering readouts, STL downloads, and live source code panes."
         t.dataset.scLastSubmitted = val;
         return;
       }
-      if (t.dataset.scLastSubmitted !== undefined && t.value !== t.dataset.scLastSubmitted) {
+      if (t.value !== t.dataset.scLastSubmitted) {
         t.dispatchEvent(new Event('change', { bubbles: true }));
       }
     });

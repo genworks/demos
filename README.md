@@ -40,6 +40,22 @@ checks that it passes.  It is a sketch of the method, not a design:
 the rope's weight and strength are rules of thumb, and wind is not
 considered.
 
+## Showcase browser tests
+
+Start the Showcase server locally (default port `9090`):
+
+- Load `:showcase-demos` with `showcase/dev.lisp` (which calls `showcase-demos:publish-showcase-demos!`), or start a throwaway container on an alternate port (the examples below use `19092` so they do not collide with a default `9090` server).
+
+Prerequisites: **Node 22+** and a Chromium binary (`chromium`, `chromium-browser`, or `google-chrome`).
+
+Run all browser regression checks:
+
+```sh
+SHOWCASE_URL=http://127.0.0.1:19092 node ci/showcase-browser-test.mjs
+```
+
+Run a subset with `--only=...` (for example `enter-retype`, `lost-reply-after-apply`, `lost-post-unfocused`, `enter-tab-once`, `slow-reply-no-abort`, `queued-click-offsets`, `rapid-table`).
+
 ## Stylesheet
 
 `css/demos-style.css` is compiled from `demos-input.css` in the `tailwind` directory of the `apps` repository (`apps/tailwind/`), which assumes `demos` sits beside `apps` (`build:demos` writes to `../../demos/css/demos-style.css`). Run `npm install` first, then `npm run build:demos`.

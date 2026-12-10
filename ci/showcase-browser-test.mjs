@@ -9,9 +9,13 @@
  *
  * Headless Chromium browser regression test for Showcase interactive controls.
  *
+ * Prerequisites: Node 22+ and a Chromium binary (chromium, chromium-browser, or google-chrome).
+ * Server: run showcase/dev.lisp locally (defaults to port 9090) or start a throwaway test
+ * container on another port (the examples use 19092 to avoid colliding with a default 9090 server).
+ *
  * Usage:
  *   SHOWCASE_URL=http://127.0.0.1:19092 node ci/showcase-browser-test.mjs
- *   SHOWCASE_URL=http://127.0.0.1:19092 node ci/showcase-browser-test.mjs --only=enter-retype,lost-post
+ *   SHOWCASE_URL=http://127.0.0.1:19092 node ci/showcase-browser-test.mjs --only=enter-retype,lost-reply-after-apply
  */
 
 import { spawn } from 'node:child_process';
@@ -313,7 +317,7 @@ async function testReloadMidflight(cdp) {
     })()`);
     assert.equal(hasPending, true, 'Expected vane_count=30 queued while disc_diameter=330 is in flight');
 
-    // Disable interception, continue the first request, and reload immediately so pagehide flushes queued edit
+    // Disable interception, continue the first request, and reload immediately (reload drops queued un-dispatched edits cleanly)
     const reloadPromise = cdp.send('Page.reload', {});
     for (const rid of pausedIds.splice(0)) {
       await cdp.send('Fetch.continueRequest', { requestId: rid }).catch(() => {});
@@ -344,16 +348,13 @@ async function testReloadMidflight(cdp) {
 
 async function testInflightTimeout(cdp) {
   await openDemo(cdp, 'ventilated-disc-brake');
-  const defaultMs = await cdp.evalJS('window.__scInFlightTimeoutMs');
-  assert.equal(defaultMs, 45000, `Expected default timeout 45000 ms, got ${defaultMs}`);
-
   await cdp.evalJS('window.__scInFlightTimeoutMs = 1200');
   let hungCount = 0;
   const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
     if (ev.request.url.includes('/gdlAjax')) {
       hungCount++;
       if (hungCount === 1) {
-        // Hold first request so client-side timeout aborts it
+        // Hold first request so client-side timeout aborts it before server sees it
         return;
       }
       await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
@@ -380,23 +381,29 @@ async function testInflightTimeout(cdp) {
     await cdp.send('Fetch.disable').catch(() => {});
   }
 
+  const s0 = await readState(cdp, 0, 'disc_diameter');
   const s2 = await readState(cdp, 2, 'vane_count');
   await reloadAndWait(cdp);
+  const s0After = await readState(cdp, 0, 'disc_diameter');
   const s2After = await readState(cdp, 2, 'vane_count');
-  assert.equal(hungCount, 2, `Expected hung request + queued drain (2 requests), got ${hungCount}`);
+  assert.equal(hungCount, 3, `Expected hung request + queued vane + automatic resend (3 requests), got ${hungCount}`);
+  assert.equal(Number(s0.field), 350, `Timeout drain expected field0=350, got ${s0.field}`);
+  assert.equal(Number(s0.stlVal), 350, `STL after timeout expected disc_diameter=350, got ${s0.stlVal}`);
+  assert.equal(Number(s0After.field), 350, `Reload after timeout expected disc_diameter=350, got ${s0After.field}`);
   assert.equal(Number(s2.field), 28, `Timeout drain expected vane=28, got ${s2.field}`);
   assert.equal(Number(s2After.field), 28, `Reload after timeout expected vane=28, got ${s2After.field}`);
   assert.equal(Number(s2After.stlVal), 28, `STL after timeout expected vane=28, got ${s2After.stlVal}`);
-  console.log(`INFLIGHT_TIMEOUT_PASS: defaultMs=${defaultMs} drained=${s2After.field}/${s2After.stlVal} requests=${hungCount}`);
+  console.log(`INFLIGHT_TIMEOUT_PASS: disc=${s0After.field}/${s0.stlVal} vane=${s2After.field}/${s2After.stlVal} requests=${hungCount}`);
 }
 
 async function testLostPostResend(cdp) {
   await openDemo(cdp, 'ventilated-disc-brake');
   await installAjaxProbe(cdp);
-  let failOnce = true;
+  // Fail both the initial post and the one-shot automatic retry, then verify manual Enter recovers
+  let failBudget = 2;
   const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
-    if (ev.request.url.includes('/gdlAjax') && failOnce) {
-      failOnce = false;
+    if (ev.request.url.includes('/gdlAjax') && failBudget > 0) {
+      failBudget--;
       await cdp.send('Fetch.failRequest', { requestId: ev.requestId, errorReason: 'Failed' }).catch(() => {});
     } else {
       await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
@@ -412,11 +419,10 @@ async function testLostPostResend(cdp) {
     await cdp.send('Fetch.disable');
 
     const mid = await readState(cdp, 0, 'disc_diameter');
-    assert.equal(Number(mid.field), 330, 'Field must keep typed 330 after failed post');
-    assert.equal(Number(mid.stlVal), 310, `STL must still reflect model 310 after failed post, got ${mid.stlVal}`);
-    assert.equal(Number(mid.lastSubmitted), 310, `scLastSubmitted must stay 310 after failed post, got ${mid.lastSubmitted}`);
+    assert.equal(Number(mid.field), 330, 'Field must keep typed 330 after failed post and retry');
+    assert.equal(Number(mid.stlVal), 310, `STL must still reflect model 310 after failed attempts, got ${mid.stlVal}`);
 
-    // Now press Enter on the same field without editing; it must resend 330
+    // Now press Enter on the same field without editing; unknown state must resend 330
     await focusField(cdp, 0);
     await pressKey(cdp, 'Enter', 'Enter', 13);
     await waitAjaxIdle(cdp);
@@ -429,10 +435,255 @@ async function testLostPostResend(cdp) {
   const end = await readState(cdp, 0, 'disc_diameter');
   await reloadAndWait(cdp);
   const rel = await readState(cdp, 0, 'disc_diameter');
-  assert.equal(postsTotal, 2, `Expected failed post + resend on Enter (2 posts), got ${postsTotal}`);
+  assert.equal(postsTotal, 3, `Expected initial + auto-retry + manual Enter resend (3 posts), got ${postsTotal}`);
   assert.equal(Number(end.stlVal), 330, `STL after Enter resend expected 330, got ${end.stlVal}`);
   assert.equal(Number(rel.field), 330, `Reload after Enter resend expected 330, got ${rel.field}`);
   console.log(`LOST_POST_RESEND_PASS: posts=${postsTotal} stl=${end.stlVal} reload=${rel.field}`);
+}
+
+async function testLostReplyAfterApply(cdp) {
+  // Cases 1-3: Reply lost AFTER server applied 330, then visitor sets field back to 310 (Tab / Enter).
+  // Intercept at Response stage so the server always receives and applies 330 before the failure.
+  // Test both 1-drop (retry allowed, then reset to 310) and 2-drop (retry reply also lost, then reset to 310).
+  const results = [];
+  const failures = [];
+  for (const kind of ['timeout', 'reset', '502']) {
+    for (const dropBudgetStart of [1, 2]) {
+      await openDemo(cdp, 'ventilated-disc-brake');
+      if (kind === 'timeout') await cdp.evalJS('window.__scInFlightTimeoutMs = 1200');
+      let dropBudget = dropBudgetStart;
+      const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
+        if (!ev.request.url.includes('/gdlAjax')) {
+          await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+          return;
+        }
+        if (dropBudget > 0) {
+          dropBudget--;
+          if (kind === 'timeout') {
+            // Hold Response indefinitely so browser aborts after server applied 330
+            return;
+          }
+          if (kind === 'reset') {
+            await cdp.send('Fetch.failRequest', { requestId: ev.requestId, errorReason: 'ConnectionReset' }).catch(() => {});
+            return;
+          }
+          if (kind === '502') {
+            await cdp.send('Fetch.fulfillRequest', {
+              requestId: ev.requestId,
+              responseCode: 502,
+              responseHeaders: [{ name: 'Content-Type', value: 'text/plain' }],
+              body: Buffer.from('Bad Gateway').toString('base64'),
+            }).catch(() => {});
+            return;
+          }
+        }
+        await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+      });
+      await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/gdlAjax*', requestStage: 'Response' }] });
+
+      try {
+        await focusField(cdp, 0);
+        await selectAndType(cdp, '330');
+        await pressKey(cdp, kind === '502' ? 'Enter' : 'Tab', kind === '502' ? 'Enter' : 'Tab', kind === '502' ? 13 : 9);
+        await waitAjaxIdle(cdp, 20000);
+
+        // Visitor now sets the field back to its earlier value 310
+        await focusField(cdp, 0);
+        await selectAndType(cdp, '310');
+        if (kind === '502') {
+          await pressKey(cdp, 'Enter', 'Enter', 13);
+        } else {
+          await pressKey(cdp, 'Tab', 'Tab', 9);
+        }
+        await waitAjaxIdle(cdp, 20000);
+        await cdp.send('Fetch.disable');
+      } finally {
+        offFetch();
+        await cdp.send('Fetch.disable').catch(() => {});
+      }
+
+      const pre = await readState(cdp, 0, 'disc_diameter');
+      await reloadAndWait(cdp);
+      const rel = await readState(cdp, 0, 'disc_diameter');
+      if (Number(pre.field) !== 310 || Number(pre.stlVal) !== 310 || Number(rel.field) !== 310) {
+        failures.push(`${kind}x${dropBudgetStart}(field=${pre.field},stl=${pre.stlVal},reload=${rel.field})`);
+      }
+      results.push(`${kind}x${dropBudgetStart}=${pre.field}/${pre.stlVal}/${rel.field}`);
+    }
+  }
+  assert.equal(failures.length, 0, `LOST_REPLY_AFTER_APPLY_FAIL: ${failures.join(', ')}`);
+  console.log(`LOST_REPLY_AFTER_APPLY_PASS: ${results.join(' ')}`);
+}
+
+async function testLostPostUnfocused(cdp) {
+  // Cases 4 & 5: Post lost BEFORE reaching server while focus already moved away; visitor never returns to field 0.
+  const results = [];
+  const failures = [];
+  for (const mode of ['reset', 'timeout']) {
+    await openDemo(cdp, 'ventilated-disc-brake');
+    if (mode === 'timeout') await cdp.evalJS('window.__scInFlightTimeoutMs = 1200');
+    let first = true;
+    const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
+      if (!ev.request.url.includes('/gdlAjax')) {
+        await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+        return;
+      }
+      if (first) {
+        first = false;
+        if (mode === 'reset') {
+          await cdp.send('Fetch.failRequest', { requestId: ev.requestId, errorReason: 'ConnectionReset' }).catch(() => {});
+          return;
+        }
+        // mode === 'timeout': hold Request so client timeout aborts before reaching server
+        return;
+      }
+      await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+    });
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/gdlAjax*', requestStage: 'Request' }] });
+
+    try {
+      await focusField(cdp, 0);
+      await selectAndType(cdp, '330');
+      await pressKey(cdp, 'Tab', 'Tab', 9);
+      await waitAjaxIdle(cdp, 20000);
+      await cdp.send('Fetch.disable');
+    } finally {
+      offFetch();
+      await cdp.send('Fetch.disable').catch(() => {});
+    }
+
+    const pre = await readState(cdp, 0, 'disc_diameter');
+    await reloadAndWait(cdp);
+    const rel = await readState(cdp, 0, 'disc_diameter');
+    if (Number(pre.field) !== 330 || Number(pre.stlVal) !== 330 || Number(rel.field) !== 330) {
+      failures.push(`${mode}(field=${pre.field},stl=${pre.stlVal},reload=${rel.field})`);
+    }
+    results.push(`${mode}=${pre.field}/${pre.stlVal}/${rel.field}`);
+  }
+  assert.equal(failures.length, 0, `LOST_POST_UNFOCUSED_FAIL: ${failures.join(', ')}`);
+  console.log(`LOST_POST_UNFOCUSED_PASS: ${results.join(' ')}`);
+}
+
+async function testEnterTabOnce(cdp) {
+  await openDemo(cdp, 'ventilated-disc-brake');
+  await installAjaxProbe(cdp);
+  let heldId = null;
+  let holdFirst = true;
+  const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
+    if (ev.request.url.includes('/gdlAjax') && holdFirst) {
+      holdFirst = false;
+      heldId = ev.requestId;
+      return;
+    }
+    await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+  });
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/gdlAjax*', requestStage: 'Request' }] });
+
+  try {
+    await focusField(cdp, 0);
+    await selectAndType(cdp, '330');
+    await pressKey(cdp, 'Enter', 'Enter', 13);
+    await waitFor(async () => ({ ok: Boolean(heldId) }), 'true', 5000, 'Enter post paused');
+    // Press Tab while Enter's post is still in flight
+    await pressKey(cdp, 'Tab', 'Tab', 9);
+    await sleep(120);
+    if (heldId) {
+      await cdp.send('Fetch.continueRequest', { requestId: heldId }).catch(() => {});
+      heldId = null;
+    }
+    await waitAjaxIdle(cdp, 15000);
+    await cdp.send('Fetch.disable');
+  } finally {
+    offFetch();
+    await cdp.send('Fetch.disable').catch(() => {});
+  }
+
+  const totalPosts = await cdp.evalJS('window.__scProbe.total');
+  const pre = await readState(cdp, 0, 'disc_diameter');
+  await reloadAndWait(cdp);
+  const rel = await readState(cdp, 0, 'disc_diameter');
+  assert.equal(totalPosts, 1, `Enter then Tab while busy expected 1 post, got ${totalPosts}`);
+  assert.equal(Number(pre.stlVal), 330, `Enter+Tab STL expected 330, got ${pre.stlVal}`);
+  assert.equal(Number(rel.field), 330, `Enter+Tab reload expected 330, got ${rel.field}`);
+  console.log(`ENTER_TAB_ONCE_PASS: posts=${totalPosts} stl=${pre.stlVal} reload=${rel.field}`);
+}
+
+async function testSlowReplyNoAbort(cdp) {
+  await openDemo(cdp, 'ventilated-disc-brake');
+  const defaultMs = await cdp.evalJS('window.__scInFlightTimeoutMs');
+  assert.ok(typeof defaultMs === 'number' && defaultMs >= 90000, `Expected default timeout >= 90000 ms, got ${defaultMs}`);
+  await installAjaxProbe(cdp);
+  const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
+    if (ev.request.url.includes('/gdlAjax')) {
+      await sleep(2200);
+    }
+    await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+  });
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/gdlAjax*', requestStage: 'Response' }] });
+
+  try {
+    await focusField(cdp, 0);
+    await selectAndType(cdp, '330');
+    await pressKey(cdp, 'Tab', 'Tab', 9);
+    await waitAjaxIdle(cdp, 15000);
+    await cdp.send('Fetch.disable');
+  } finally {
+    offFetch();
+    await cdp.send('Fetch.disable').catch(() => {});
+  }
+
+  const postsTotal = await cdp.evalJS('window.__scProbe.total');
+  const pre = await readState(cdp, 0, 'disc_diameter');
+  await reloadAndWait(cdp);
+  const rel = await readState(cdp, 0, 'disc_diameter');
+  assert.equal(postsTotal, 1, `Slow reply should complete in 1 post without aborting, got ${postsTotal}`);
+  assert.equal(Number(pre.stlVal), 330, `Slow reply STL expected 330, got ${pre.stlVal}`);
+  assert.equal(Number(rel.field), 330, `Slow reply reload expected 330, got ${rel.field}`);
+  console.log(`SLOW_REPLY_NO_ABORT_PASS: timeoutMs=${defaultMs} posts=${postsTotal} reload=${rel.field}`);
+}
+
+async function testQueuedClickOffsets(cdp) {
+  await openDemo(cdp, 'ventilated-disc-brake');
+  const reqs = [];
+  const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
+    if (ev.request.url.includes('/gdlAjax')) {
+      reqs.push({ id: ev.requestId, body: ev.request.postData || '' });
+      if (reqs.length === 1) return; // hold first field request while Wireframe is clicked
+    }
+    await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+  });
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/gdlAjax*', requestStage: 'Request' }] });
+
+  try {
+    await focusField(cdp, 0);
+    await selectAndType(cdp, '330');
+    await pressKey(cdp, 'Tab', 'Tab', 9);
+    await waitFor(async () => ({ ok: reqs.length >= 1 }), 'true', 5000, 'field post paused');
+
+    const wfCenter = await cdp.evalJS(`(() => {
+      var s = Array.from(document.querySelectorAll('span')).find((e) => e.textContent.trim() === 'Wireframe');
+      if (!s) return null;
+      var r = s.getBoundingClientRect();
+      return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
+    })()`);
+    assert.ok(wfCenter, 'Expected Wireframe button');
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: wfCenter.x, y: wfCenter.y, button: 'left', clickCount: 1 });
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: wfCenter.x, y: wfCenter.y, button: 'left', clickCount: 1 });
+    await sleep(60);
+
+    // Release first request; its reply replaces the Wireframe span, then queued Wireframe replays
+    await cdp.send('Fetch.continueRequest', { requestId: reqs[0].id }).catch(() => {});
+    await waitFor(async () => ({ ok: reqs.length >= 2 }), 'true', 10000, 'queued click request');
+    await waitAjaxIdle(cdp, 15000);
+    await cdp.send('Fetch.disable');
+  } finally {
+    offFetch();
+    await cdp.send('Fetch.disable').catch(() => {});
+  }
+
+  const wfBody = reqs[1]?.body || '';
+  assert.ok(/(?:^|&)x=-?[0-9]+(?:[.][0-9]+)?&y=-?[0-9]+(?:[.][0-9]+)?(?:&|$)/.test(wfBody), `Expected numeric x and y offsets in queued click POST body, got: ${wfBody}`);
+  console.log(`QUEUED_CLICK_OFFSETS_PASS: body=${wfBody.slice(0, 140)}`);
 }
 
 async function testRapidTable(cdp) {
@@ -540,8 +791,7 @@ async function testRapidTable(cdp) {
 async function testFocusAndSync(cdp) {
   await openDemo(cdp, 'ventilated-disc-brake');
   await installAjaxProbe(cdp);
-  // Concurrent typing focus preservation + deferred clamp delivery on focusout:
-  // 9999, Tab, Shift+Tab back while 9999 in flight, type 9 (stays visible), wait reply, Tab -> posts 9? No: type 9, let 9999 land while typing, then retype 9999 Tab
+  // Concurrent typing focus preservation: 9999 -> Tab -> Shift+Tab back -> type 9 (kept visible across 9999 reply)
   await focusField(cdp, 0);
   await selectAndType(cdp, '9999');
   await pressKey(cdp, 'Tab', 'Tab', 9);
@@ -605,7 +855,7 @@ async function testWireframeConsole(cdp) {
     report.push({ slug, consoleErrors: [...cdp.consoleErrors] });
   }
   const errDemos = report.filter((r) => r.consoleErrors.length > 0);
-  console.log(`WIREFRAME_CONSOLE_REPORT: total=${report.length} errorDemos=${errDemos.length} details=${JSON.stringify(errDemos)}`);
+  console.log(`WIREFRAME_CONSOLE_REPORT (diagnostic report only; non-failing): total=${report.length} errorDemos=${errDemos.length} details=${JSON.stringify(errDemos)}`);
 }
 
 const profile = `/tmp/showcase-browser-test-${process.pid}`;
@@ -635,6 +885,11 @@ try {
   if (want('reload-midflight')) await testReloadMidflight(cdp);
   if (want('inflight-timeout')) await testInflightTimeout(cdp);
   if (want('lost-post')) await testLostPostResend(cdp);
+  if (want('lost-reply-after-apply')) await testLostReplyAfterApply(cdp);
+  if (want('lost-post-unfocused')) await testLostPostUnfocused(cdp);
+  if (want('enter-tab-once')) await testEnterTabOnce(cdp);
+  if (want('slow-reply-no-abort')) await testSlowReplyNoAbort(cdp);
+  if (want('queued-click-offsets')) await testQueuedClickOffsets(cdp);
   if (want('rapid-table')) await testRapidTable(cdp);
   if (want('focus-sync')) await testFocusAndSync(cdp);
   if (want('wireframe-console')) await testWireframeConsole(cdp);
