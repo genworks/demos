@@ -629,13 +629,22 @@ derived engineering readouts, STL downloads, and live source code panes."
    (source-pane-functions nil)
 
    ;; Keep demo-ui-mixin's delayed visual rebuild overlay without stealing active focus on Tab/Shift+Tab/Enter,
-   ;; and serialize non-quiet /gdlAjax control posts through a single-flight coalescing queue (latest per field).
+   ;; serialize non-quiet /gdlAjax control posts through a single-flight coalescing queue (latest per field),
+   ;; preserve click offsets on queued replay, bound in-flight hangs with a timeout, and confirm submission only
+   ;; when the reply succeeds (reloading while a post is in flight drops queued un-dispatched edits cleanly).
    (busy-overlay-js "
 (function () {
   var count = 0, overlay = null, pill = null, timer = null;
   var inFlight = false, nextNonQuietXhr = false, seq = 0;
+  var inFlightCtrlId = null, inFlightPostedVal = null, inFlightSyncSerial = 0;
   var pendingQueue = new Map();
   var shadeMs = 450;
+  var DEFAULT_TIMEOUT_MS = 45000;
+  function inFlightTimeoutMs () {
+    return (typeof window.__scInFlightTimeoutMs === 'number' && window.__scInFlightTimeoutMs > 0)
+      ? window.__scInFlightTimeoutMs
+      : DEFAULT_TIMEOUT_MS;
+  }
   function ensureOverlay () {
     if (overlay) return overlay;
     overlay = document.createElement('div');
@@ -675,7 +684,20 @@ derived engineering readouts, STL downloads, and live source code panes."
       pill.style.display = 'none';
     }
   }
+  function controlTarget (evt) {
+    var t = evt && evt.target;
+    if (t && t.id && (t.tagName === 'INPUT' || t.tagName === 'SELECT')) return t;
+    return null;
+  }
+  function snapshotEvt (evt) {
+    if (!evt || !evt.target) return null;
+    var tgt = evt.target.nodeType === 1 ? evt.target : evt.target.parentElement;
+    if (!tgt) return null;
+    return { target: tgt, clientX: evt.clientX, clientY: evt.clientY };
+  }
   function postKey (evt, params) {
+    var t = controlTarget(evt);
+    if (t) return 'id:' + t.id;
     if (evt && evt.target && evt.target.id) return 'id:' + evt.target.id;
     if (typeof params === 'string') {
       var m = params.match(/(?:^|&)args=([^&]*)/);
@@ -684,9 +706,13 @@ derived engineering readouts, STL downloads, and live source code panes."
     return 'seq:' + (++seq);
   }
   var origGdlAjax = null;
-  function sendImmediate (evt, params, asynch, quiet) {
+  function sendImmediate (evt, params, asynch, quiet, ctrlId, postedVal) {
     inFlight = true;
     nextNonQuietXhr = true;
+    inFlightCtrlId = ctrlId || null;
+    inFlightPostedVal = postedVal;
+    var el = inFlightCtrlId ? document.getElementById(inFlightCtrlId) : null;
+    inFlightSyncSerial = el ? Number(el.dataset.scAppliedSerial || '0') : 0;
     show();
     try {
       return origGdlAjax.call(window, evt, params, asynch, quiet);
@@ -694,6 +720,9 @@ derived engineering readouts, STL downloads, and live source code panes."
       if (nextNonQuietXhr) {
         nextNonQuietXhr = false;
         inFlight = false;
+        inFlightCtrlId = null;
+        inFlightPostedVal = null;
+        inFlightSyncSerial = 0;
         if (count === 0 && pendingQueue.size === 0) hide();
       }
     }
@@ -703,31 +732,78 @@ derived engineering readouts, STL downloads, and live source code panes."
       var first = pendingQueue.entries().next().value;
       pendingQueue.delete(first[0]);
       var job = first[1];
-      sendImmediate(null, job.params, job.asynch, job.quiet);
+      var replayEvt = (job.evtSnap && job.evtSnap.target && job.evtSnap.target.isConnected)
+        ? job.evtSnap
+        : null;
+      sendImmediate(replayEvt, job.params, job.asynch, job.quiet, job.ctrlId, job.postedVal);
     }
   }
   window.__scHasPendingPost = function (id) {
     return pendingQueue.has('id:' + id);
   };
+  window.__scIsInFlightFor = function (id) {
+    return Boolean(inFlight && inFlightCtrlId && inFlightCtrlId === id);
+  };
+  window.__scInFlightTimeoutMs = DEFAULT_TIMEOUT_MS;
   var origOpen = XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.open = function (method, url) {
+  XMLHttpRequest.prototype.open = function (method, url, asynch) {
     this._gdlAjax = typeof url === 'string' && url.indexOf('/gdlAjax') === 0;
+    this._isAsync = (asynch !== false);
     this._isQueuedNonQuiet = false;
+    this._scTimedOut = false;
     return origOpen.apply(this, arguments);
   };
   var origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function () {
     if (this._gdlAjax) {
+      var xhr = this;
       count++;
       var isQ = false;
+      var reqCtrlId = null, reqPostedVal = null, reqSyncSerial = 0;
+      var reqTimer = null;
       if (nextNonQuietXhr) {
         isQ = true;
         this._isQueuedNonQuiet = true;
         nextNonQuietXhr = false;
+        reqCtrlId = inFlightCtrlId;
+        reqPostedVal = inFlightPostedVal;
+        reqSyncSerial = inFlightSyncSerial;
+        var tMs = inFlightTimeoutMs();
+        if (this._isAsync) {
+          try { this.timeout = tMs; } catch (e) {}
+        }
+        this.addEventListener('timeout', function () {
+          xhr._scTimedOut = true;
+        });
+        reqTimer = setTimeout(function () {
+          if (xhr.readyState !== 4) {
+            xhr._scTimedOut = true;
+            try { xhr.abort(); } catch (e) {}
+          }
+        }, tMs + 50);
       }
       this.addEventListener('loadend', function () {
+        if (reqTimer) { clearTimeout(reqTimer); reqTimer = null; }
         count = Math.max(0, count - 1);
-        if (isQ) inFlight = false;
+        if (isQ) {
+          var ok = !xhr._scTimedOut && xhr.status >= 200 && xhr.status < 300;
+          if (reqCtrlId) {
+            var el = document.getElementById(reqCtrlId);
+            if (el) {
+              if (ok) {
+                if (Number(el.dataset.scAppliedSerial || '0') === reqSyncSerial) {
+                  el.dataset.scLastSubmitted = reqPostedVal;
+                }
+              } else if (!pendingQueue.has('id:' + reqCtrlId) && el.dataset.scLastSubmitted !== undefined) {
+                el.dataset.scLastPosted = el.dataset.scLastSubmitted;
+              }
+            }
+          }
+          inFlight = false;
+          inFlightCtrlId = null;
+          inFlightPostedVal = null;
+          inFlightSyncSerial = 0;
+        }
         if (count === 0 && pendingQueue.size === 0) hide();
         if (!inFlight && pendingQueue.size > 0) setTimeout(drainQueue, 0);
       });
@@ -740,12 +816,22 @@ derived engineering readouts, STL downloads, and live source code panes."
     window.gdlAjax = function (evt, params, asynch, quiet) {
       if (quiet) return origGdlAjax.apply(this, arguments);
       var key = postKey(evt, params);
+      var ct = controlTarget(evt);
+      var ctrlId = ct ? ct.id : null;
+      var postedVal = ct ? ct.value : null;
       if (inFlight || pendingQueue.size > 0) {
-        pendingQueue.set(key, { params: params, asynch: asynch, quiet: quiet });
+        pendingQueue.set(key, {
+          params: params,
+          asynch: asynch,
+          quiet: quiet,
+          evtSnap: snapshotEvt(evt),
+          ctrlId: ctrlId,
+          postedVal: postedVal
+        });
         show();
         return;
       }
-      return sendImmediate(evt, params, asynch, quiet);
+      return sendImmediate(evt, params, asynch, quiet, ctrlId, postedVal);
     };
   });
 })();
@@ -775,14 +861,15 @@ derived engineering readouts, STL downloads, and live source code panes."
           el.dataset.scLastPosted !== undefined &&
           el.value !== el.dataset.scLastPosted) {
         el.dataset.scPendingSync = val;
+        el.dataset.scLastSubmitted = val;
         continue;
       }
       delete el.dataset.scPendingSync;
       if (el.value !== val) {
         el.value = val;
         el.dataset.scLastPosted = val;
-        el.dataset.scLastSubmitted = val;
       }
+      el.dataset.scLastSubmitted = val;
     }
   };
   window.addEventListener('DOMContentLoaded', function () {
@@ -809,11 +896,14 @@ derived engineering readouts, STL downloads, and live source code panes."
     form.addEventListener('change', function (e) {
       var t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT')) {
-        if (t.value === t.dataset.scLastSubmitted) {
+        var busyForField = (window.__scIsInFlightFor && window.__scIsInFlightFor(t.id)) ||
+                           (window.__scHasPendingPost && window.__scHasPendingPost(t.id));
+        if (!busyForField &&
+            t.dataset.scPendingSync === undefined &&
+            t.value === t.dataset.scLastSubmitted) {
           e.stopPropagation();
           return;
         }
-        t.dataset.scLastSubmitted = t.value;
         t.dataset.scLastPosted = t.value;
         delete t.dataset.scPendingSync;
       }
@@ -821,24 +911,37 @@ derived engineering readouts, STL downloads, and live source code panes."
     form.addEventListener('focusout', function (e) {
       var t = e.target;
       if (!t || (t.tagName !== 'INPUT' && t.tagName !== 'SELECT')) return;
-      if (t.dataset.scPendingSync === undefined) return;
       if (window.__scHasPendingPost && window.__scHasPendingPost(t.id)) return;
-      var val = t.dataset.scPendingSync;
-      delete t.dataset.scPendingSync;
-      if (t.value !== val) t.value = val;
-      t.dataset.scLastPosted = val;
-      t.dataset.scLastSubmitted = val;
+      if (window.__scIsInFlightFor && window.__scIsInFlightFor(t.id)) {
+        if (t.value !== t.dataset.scLastPosted) {
+          t.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return;
+      }
+      if (t.dataset.scPendingSync !== undefined) {
+        var val = t.dataset.scPendingSync;
+        delete t.dataset.scPendingSync;
+        if (t.value !== val) t.value = val;
+        t.dataset.scLastPosted = val;
+        t.dataset.scLastSubmitted = val;
+        return;
+      }
+      if (t.dataset.scLastSubmitted !== undefined && t.value !== t.dataset.scLastSubmitted) {
+        t.dispatchEvent(new Event('change', { bubbles: true }));
+      }
     });
     form.addEventListener('keydown', function (e) {
       if (e.key !== 'Enter') return;
       var t = e.target;
       if (t && t.tagName === 'INPUT') {
         e.preventDefault();
-        if (t.value !== t.dataset.scLastSubmitted ||
-            t.dataset.scPendingSync !== undefined) {
-          if (t.value === t.dataset.scLastSubmitted) {
-            delete t.dataset.scLastSubmitted;
-          }
+        var busyForField = (window.__scIsInFlightFor && window.__scIsInFlightFor(t.id)) ||
+                           (window.__scHasPendingPost && window.__scHasPendingPost(t.id));
+        var sameInFlight = busyForField && t.value === t.dataset.scLastPosted;
+        if (!sameInFlight &&
+            (t.value !== t.dataset.scLastSubmitted ||
+             t.dataset.scPendingSync !== undefined ||
+             busyForField)) {
           t.dispatchEvent(new Event('change', { bubbles: true }));
         }
       }
