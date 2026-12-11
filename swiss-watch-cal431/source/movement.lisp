@@ -106,17 +106,17 @@
                 :y1 (+ (the bal-cy)
                        (* (if (= (the-child index) 2) 2.86 2.80)
                           (sin (* (+ -28.0 (* (- (the-child index) 2) 5.5)) (/ pi 180.0)))))
-                :z0 2.41 :z1 2.47 :width 0.07
+                :z0 2.41 :z1 2.47 :bar-width 0.07
                 :scale (the scale) :z-offset (the z-offset)
                 :display-controls (the display-controls))
    (plus-horiz :type 'beveled-bar :x0 5.25 :y0 0.62 :x1 5.55 :y1 0.62
-               :z0 2.41 :z1 2.48 :width 0.06
+               :z0 2.41 :z1 2.48 :bar-width 0.06
                :scale (the scale) :z-offset (the z-offset) :display-controls (the display-controls))
    (plus-vert  :type 'beveled-bar :x0 5.40 :y0 0.47 :x1 5.40 :y1 0.77
-               :z0 2.41 :z1 2.48 :width 0.06
+               :z0 2.41 :z1 2.48 :bar-width 0.06
                :scale (the scale) :z-offset (the z-offset) :display-controls (the display-controls))
    (minus-bar  :type 'beveled-bar :x0 4.92 :y0 -0.42 :x1 5.22 :y1 -0.42
-               :z0 2.41 :z1 2.48 :width 0.06
+               :z0 2.41 :z1 2.48 :bar-width 0.06
                :scale (the scale) :z-offset (the z-offset) :display-controls (the display-controls))))
 
 (define-object crown-wheel-assembly (base-object)
@@ -129,14 +129,10 @@
                  :teeth 22 :r-root 0.98 :r-tip 1.28 :phase-deg (the phase-deg)
                  :scale (the scale) :z-offset (the z-offset)
                  :display-controls (the display-controls))
-   (hub-ring :type 'navarupa:tube
-             :outer-radius (* (the scale) 0.85)
-             :inner-radius (* (the scale) 0.45)
-             :height (* (the scale) 0.07)
-             :segments 20
-             :center (make-point (* (the scale) (the cx))
-                                 (* (the scale) (the cy))
-                                 (* (the scale) (+ 2.495 (the z-offset))))
+   (hub-ring :type 'watch-ring
+             :cx (the cx) :cy (the cy) :z0 2.46 :z1 2.53
+             :outer-r 0.85 :inner-r 0.45 :segments 20
+             :scale (the scale) :z-offset (the z-offset)
              :display-controls (the display-controls))))
 
 (define-object ratchet-wheel-assembly (base-object)
@@ -149,14 +145,10 @@
                  :teeth 42 :r-root 2.04 :r-tip 2.34 :phase-deg (the phase-deg)
                  :scale (the scale) :z-offset (the z-offset)
                  :display-controls (the display-controls))
-   (hub-ring :type 'navarupa:tube
-             :outer-radius (* (the scale) 1.75)
-             :inner-radius (* (the scale) 0.68)
-             :height (* (the scale) 0.07)
-             :segments 28
-             :center (make-point (* (the scale) (the cx))
-                                 (* (the scale) (the cy))
-                                 (* (the scale) (+ 2.495 (the z-offset))))
+   (hub-ring :type 'watch-ring
+             :cx (the cx) :cy (the cy) :z0 2.46 :z1 2.53
+             :outer-r 1.75 :inner-r 0.68 :segments 28
+             :scale (the scale) :z-offset (the z-offset)
              :display-controls (the display-controls))))
 
 (define-object pallet-fork-assembly (base-object)
@@ -167,13 +159,13 @@
   ((lever-arm :type 'beveled-bar
               :x0 (the cx) :y0 (the cy)
               :x1 (+ (the cx) 0.52) :y1 (+ (the cy) 1.05)
-              :z0 1.24 :z1 1.44 :width 0.20
+              :z0 1.24 :z1 1.44 :bar-width 0.20
               :scale (the scale) :z-offset (the z-offset)
               :display-controls (the display-controls))
    (pallet-yoke :type 'beveled-bar
                 :x0 (- (the cx) 0.45) :y0 (- (the cy) 0.48)
                 :x1 (+ (the cx) 0.45) :y1 (- (the cy) 0.48)
-                :z0 1.24 :z1 1.44 :width 0.16
+                :z0 1.24 :z1 1.44 :bar-width 0.16
                 :scale (the scale) :z-offset (the z-offset)
                 :display-controls (the display-controls))
    (arbor-hub :type 'beveled-disk
@@ -186,14 +178,10 @@
                 (dc '(:color (0.94 0.77 0.30))))
   :computed-slots ((display-controls (the dc)))
   :objects
-  ((outer-rim :type 'navarupa:tube
-              :outer-radius (* (the scale) 2.56)
-              :inner-radius (* (the scale) 2.18)
-              :height (* (the scale) 0.32)
-              :segments 36
-              :center (make-point (* (the scale) (the cx))
-                                  (* (the scale) (the cy))
-                                  (* (the scale) (+ 1.32 (the z-offset))))
+  ((outer-rim :type 'watch-ring
+              :cx (the cx) :cy (the cy) :z0 1.16 :z1 1.48
+              :outer-r 2.56 :inner-r 2.18 :segments 36
+              :scale (the scale) :z-offset (the z-offset)
               :display-controls (the display-controls))
    (center-hub :type 'beveled-disk
                :cx (the cx) :cy (the cy) :z0 1.08 :z1 1.60 :radius 0.42 :segments 16
@@ -205,7 +193,7 @@
            :y0 (+ (the cy) (* 0.425 (sin (+ 0.3 (* 2.0 pi (/ (the-child index) 3.0))))))
            :x1 (+ (the cx) (* 2.175 (cos (+ 0.3 (* 2.0 pi (/ (the-child index) 3.0))))))
            :y1 (+ (the cy) (* 2.175 (sin (+ 0.3 (* 2.0 pi (/ (the-child index) 3.0))))))
-           :z0 1.14 :z1 1.50 :width 0.21
+           :z0 1.14 :z1 1.50 :bar-width 0.21
            :scale (the scale) :z-offset (the z-offset)
            :display-controls (the display-controls))
    (poising-weights :type 'beveled-disk
@@ -221,25 +209,21 @@
                 (dc '(:color (0.93 0.75 0.28))))
   :computed-slots ((display-controls (the dc)))
   :objects
-  ((collar :type 'navarupa:tube
-           :outer-radius (* (the scale) 0.65)
-           :inner-radius (* (the scale) 0.49)
-           :height (* (the scale) 0.09)
-           :segments 20
-           :center (make-point (* (the scale) (the cx))
-                               (* (the scale) (the cy))
-                               (* (the scale) (+ 2.565 (the z-offset))))
+  ((collar :type 'watch-ring
+           :cx (the cx) :cy (the cy) :z0 2.52 :z1 2.61
+           :outer-r 0.65 :inner-r 0.49 :segments 20
+           :scale (the scale) :z-offset (the z-offset)
            :display-controls (the display-controls))
    (lyre-arm-a :type 'beveled-bar
                :x0 (- (the cx) 0.56) :y0 (+ (the cy) 0.18)
                :x1 (- (the cx) 0.88) :y1 (+ (the cy) 0.62)
-               :z0 2.52 :z1 2.61 :width 0.14
+               :z0 2.52 :z1 2.61 :bar-width 0.14
                :scale (the scale) :z-offset (the z-offset)
                :display-controls (the display-controls))
    (lyre-arm-b :type 'beveled-bar
                :x0 (- (the cx) 0.14) :y0 (+ (the cy) 0.56)
                :x1 (- (the cx) 0.42) :y1 (+ (the cy) 0.90)
-               :z0 2.52 :z1 2.61 :width 0.14
+               :z0 2.52 :z1 2.61 :bar-width 0.14
                :scale (the scale) :z-offset (the z-offset)
                :display-controls (the display-controls))))
 
@@ -249,21 +233,17 @@
   :computed-slots ((angle-rad (* (the angle-deg) (/ pi 180.0)))
                    (display-controls (the dc)))
   :objects
-  ((collar :type 'navarupa:tube
-           :outer-radius (* (the scale) 0.86)
-           :inner-radius (* (the scale) 0.66)
-           :height (* (the scale) 0.09)
-           :segments 24
-           :center (make-point (* (the scale) (the cx))
-                               (* (the scale) (the cy))
-                               (* (the scale) (+ 2.475 (the z-offset))))
+  ((collar :type 'watch-ring
+           :cx (the cx) :cy (the cy) :z0 2.43 :z1 2.52
+           :outer-r 0.86 :inner-r 0.66 :segments 24
+           :scale (the scale) :z-offset (the z-offset)
            :display-controls (the display-controls))
    (pointer :type 'beveled-bar
             :x0 (+ (the cx) (* 0.80 (cos (the angle-rad))))
             :y0 (+ (the cy) (* 0.80 (sin (the angle-rad))))
             :x1 (+ (the cx) (* 2.75 (cos (the angle-rad))))
             :y1 (+ (the cy) (* 2.75 (sin (the angle-rad))))
-            :z0 2.43 :z1 2.52 :width 0.14
+            :z0 2.43 :z1 2.52 :bar-width 0.14
             :scale (the scale) :z-offset (the z-offset)
             :display-controls (the display-controls))
    (tail :type 'beveled-bar
@@ -271,7 +251,7 @@
          :y0 (- (the cy) (* 0.80 (sin (the angle-rad))))
          :x1 (- (the cx) (* 1.14 (cos (the angle-rad))))
          :y1 (- (the cy) (* 1.14 (sin (the angle-rad))))
-         :z0 2.43 :z1 2.52 :width 0.18
+         :z0 2.43 :z1 2.52 :bar-width 0.18
          :scale (the scale) :z-offset (the z-offset)
          :display-controls (the display-controls))))
 
@@ -281,14 +261,9 @@
   :computed-slots ((specs (append *jewel-locations* (list (list (the bal-cx) (the bal-cy) 2.50 2.66 0.39))))
                    (display-controls (the dc)))
   :objects
-  ((jewels :type 'beveled-disk
+  ((jewels :type 'ruby-jewel
            :sequence (:size (length (the specs)))
-           :cx (first (nth (the-child index) (the specs)))
-           :cy (second (nth (the-child index) (the specs)))
-           :z0 (third (nth (the-child index) (the specs)))
-           :z1 (fourth (nth (the-child index) (the specs)))
-           :radius (fifth (nth (the-child index) (the specs)))
-           :segments 16
+           :spec (nth (the-child index) (the specs))
            :scale (the scale) :z-offset (the z-offset)
            :display-controls (the display-controls))))
 
@@ -298,17 +273,10 @@
   :computed-slots ((specs (append *jewel-locations* (list (list (the bal-cx) (the bal-cy) 2.50 2.66 0.39))))
                    (display-controls (the dc)))
   :objects
-  ((chatons :type 'navarupa:tube
+  ((chatons :type 'jewel-chaton
             :sequence (:size (length (the specs)))
-            :outer-radius (* (the scale) (* 1.36 (fifth (nth (the-child index) (the specs)))))
-            :inner-radius (* (the scale) (* 0.96 (fifth (nth (the-child index) (the specs)))))
-            :height (* (the scale) (- (fourth (nth (the-child index) (the specs)))
-                                      (third (nth (the-child index) (the specs)))))
-            :segments 16
-            :center (let ((sp (nth (the-child index) (the specs))))
-                      (make-point (* (the scale) (first sp))
-                                  (* (the scale) (second sp))
-                                  (* (the scale) (+ (* 0.5 (+ (third sp) (fourth sp))) -0.04 (the z-offset)))))
+            :spec (nth (the-child index) (the specs))
+            :scale (the scale) :z-offset (the z-offset)
             :display-controls (the display-controls))))
 
 (define-object movement-screws-group (base-object)
@@ -319,14 +287,9 @@
                                   *fixed-screw-specs*))
                    (display-controls (the dc)))
   :objects
-  ((screws :type 'slotted-screw
+  ((screws :type 'movement-screw
            :sequence (:size (length (the specs)))
-           :cx (first (nth (the-child index) (the specs)))
-           :cy (second (nth (the-child index) (the specs)))
-           :z0 (third (nth (the-child index) (the specs)))
-           :z1 (fourth (nth (the-child index) (the specs)))
-           :radius (fifth (nth (the-child index) (the specs)))
-           :slot-deg (sixth (nth (the-child index) (the specs)))
+           :spec (nth (the-child index) (the specs))
            :scale (the scale) :z-offset (the z-offset)
            :display-controls (the display-controls))))
 
@@ -409,7 +372,7 @@
    (winding-stem-crown
     :type 'fluted-crown
     :base-x -3.45 :base-y 5.20 :base-z 1.58 :dir-x -0.34 :dir-y 0.94
-    :length 1.40 :radius 1.54 :flutes 24
+    :crown-length 1.40 :radius 1.54 :flutes 24
     :scale (the sc)
     :display-controls (list :color '(0.84 0.83 0.81)
                             :kinematics (spin-kinematics

@@ -447,7 +447,7 @@
         (list (make-readout "Movement Envelope" (format nil "~,1f × ~,1f" (* 15.0 sc) (* 12.0 sc)) "mm")
               (make-readout "Balance Frequency" (format nil "~,2f" hz) "Hz")
               (make-readout "Effective Rate" (format-thousands (round (* 7200.0 hz))) "vph")
-              (make-readout "Balance Amplitude" (format nil "~,0f" amp) "°")
+              (make-readout "Balance Amplitude" (format nil "~d" (round amp)) "°")
               (make-readout "Ratchet Wind Speed" (format nil "~,2f" ratchet-rpm) "rpm")
               (make-readout "Regulator Pointer" (format nil "~,1@f" reg-deg) "°")))))))
 

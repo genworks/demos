@@ -66,21 +66,21 @@
 ;;; 2. Contour Wall (Inset Annular Wall Following Arbitrary Outer Polygon)
 ;;; ---------------------------------------------------------------------------
 
-(defun %build-contour-wall-mesh (outer-polygon wall-thickness z0 z1)
-  "Build a closed annular wall by insetting CCW OUTER-POLYGON by WALL-THICKNESS."
-  (let* ((inner (inset-polygon-ccw-2d outer-polygon (float wall-thickness 1.0)))
-         (segs (length outer-polygon))
+(defun %build-strip-wall-mesh (outer-pts inner-pts z0 z1 &key (closed t) cap-ends)
+  "Build a closed quad-strip solid between 2D contours OUTER-PTS and INNER-PTS from Z0 to Z1."
+  (let* ((n (length outer-pts))
+         (segs (if closed n (1- n)))
          (zf0 (float z0 1.0))
          (zf1 (float z1 1.0))
-         (verts (loop for p in outer-polygon
-                      for q in inner
+         (verts (loop for p in outer-pts
+                      for q in inner-pts
                       nconc (list (list (first p) (second p) zf0)
                                   (list (first p) (second p) zf1)
                                   (list (first q) (second q) zf0)
                                   (list (first q) (second q) zf1))))
          (tris '()))
     (dotimes (i segs)
-      (let* ((j (mod (1+ i) segs))
+      (let* ((j (if closed (mod (1+ i) n) (1+ i)))
              (o0 (* 4 i)) (o1 (* 4 j))
              (o0t (+ o0 1)) (o1t (+ o1 1))
              (i0 (+ o0 2)) (i1 (+ o1 2))
@@ -89,7 +89,18 @@
         (push (list i1 i0 i0t) tris) (push (list i1 i0t i1t) tris)
         (push (list i0t o0t o1t) tris) (push (list i0t o1t i1t) tris)
         (push (list o0 i0 i1) tris) (push (list o0 i1 o1) tris)))
+    (when (and cap-ends (plusp segs))
+      (push (list 0 1 3) tris) (push (list 0 3 2) tris)
+      (let ((e (* 4 segs)))
+        (push (list e (+ e 2) (+ e 3)) tris)
+        (push (list e (+ e 3) (+ e 1)) tris)))
     (list verts (nreverse tris))))
+
+(defun %build-contour-wall-mesh (outer-polygon wall-thickness z0 z1)
+  "Build a closed annular wall by insetting CCW OUTER-POLYGON by WALL-THICKNESS."
+  (%build-strip-wall-mesh outer-polygon
+                          (inset-polygon-ccw-2d outer-polygon (float wall-thickness 1.0))
+                          z0 z1 :closed t :cap-ends nil))
 
 (define-object contour-wall (mesh-solid)
   :documentation (:description "Closed perimeter wall extruded vertically between an outer contour and its inward offset.")
@@ -163,13 +174,13 @@
    ("End Y." y1 0.0)
    ("Base Z coordinate." z0 0.0)
    ("Top Z coordinate." z1 1.0)
-   ("Bar width." width 0.2)
+   ("Bar width." bar-width 0.2)
    ("Optional bevel override." bevel nil)
    ("Uniform geometric scale factor." scale 1.0)
    ("Vertical Z offset in movement frame." z-offset 0.0))
   :computed-slots
   ((%mesh% (%build-beveled-bar-mesh (the x0) (the y0) (the x1) (the y1)
-                                    (the z0) (the z1) (the width) (the bevel)))
+                                    (the z0) (the z1) (the bar-width) (the bevel)))
    (vertices (transform-mesh-vertices self (first (the %mesh%)) (the scale) (the z-offset)))
    (triangles (coerce (second (the %mesh%)) 'simple-vector))))
 
@@ -204,30 +215,14 @@
     (cond
       ((and (> spokes 0) (> fr-rim 0.0) (> fr-hub 0.0))
        (let* ((ring-segs (max (* teeth 2) 36))
-              (nv (length pts))
               (dz (- zf1 zf0))
               (zr0 (+ zf0 (* 0.08 dz)))
               (zr1 (- zf1 (* 0.08 dz)))
-              (verts (loop for op in pts
-                           for ang = (atan (- (second op) fcy) (- (first op) fcx))
-                           for ipx = (+ fcx (* fr-rim (cos ang)))
-                           for ipy = (+ fcy (* fr-rim (sin ang)))
-                           nconc (list (list (first op) (second op) zr0)
-                                       (list (first op) (second op) zr1)
-                                       (list ipx ipy zr0)
-                                       (list ipx ipy zr1))))
-              (tris '()))
-         (dotimes (i nv)
-           (let* ((j (mod (1+ i) nv))
-                  (o0 (* 4 i)) (o1 (* 4 j))
-                  (o0t (+ o0 1)) (o1t (+ o1 1))
-                  (i0 (+ o0 2)) (i1 (+ o1 2))
-                  (i0t (+ o0 3)) (i1t (+ o1 3)))
-             (push (list o0 o1 o1t) tris) (push (list o0 o1t o0t) tris)
-             (push (list i1 i0 i0t) tris) (push (list i1 i0t i1t) tris)
-             (push (list i0t o0t o1t) tris) (push (list i0t o1t i1t) tris)
-             (push (list o0 i0 i1) tris) (push (list o0 i1 o1) tris)))
-         (push (list verts (nreverse tris)) parts)
+              (inner-pts (loop for op in pts
+                               for ang = (atan (- (second op) fcy) (- (first op) fcx))
+                               collect (list (+ fcx (* fr-rim (cos ang)))
+                                             (+ fcy (* fr-rim (sin ang)))))))
+         (push (%build-strip-wall-mesh pts inner-pts zr0 zr1 :closed t :cap-ends nil) parts)
          (push (%build-beveled-disk-mesh fcx fcy (- zf0 (* 0.15 dz)) (+ zf1 (* 0.25 dz))
                                          fr-hub (max 16 (min 24 ring-segs)))
                parts)
@@ -340,29 +335,8 @@
                         for u = (/ (float i 1.0) samples)
                         for ang = (* fturns 2.0 pi u)
                         for r = (+ (+ fr0 (* (- fr1 fr0) u)) (* 0.5 fthick))
-                        collect (list (+ fcx (* r (cos ang))) (+ fcy (* r (sin ang))))))
-         (verts (loop for pi0 in pts-in
-                      for po0 in pts-out
-                      nconc (list (list (first po0) (second po0) zf0)
-                                  (list (first po0) (second po0) zf1)
-                                  (list (first pi0) (second pi0) zf0)
-                                  (list (first pi0) (second pi0) zf1))))
-         (tris '()))
-    (dotimes (i samples)
-      (let* ((j (1+ i))
-             (o0 (* 4 i)) (o1 (* 4 j))
-             (o0t (+ o0 1)) (o1t (+ o1 1))
-             (i0 (+ o0 2)) (i1 (+ o1 2))
-             (i0t (+ o0 3)) (i1t (+ o1 3)))
-        (push (list o0 o1 o1t) tris) (push (list o0 o1t o0t) tris)
-        (push (list i1 i0 i0t) tris) (push (list i1 i0t i1t) tris)
-        (push (list i0t o0t o1t) tris) (push (list i0t o1t i1t) tris)
-        (push (list o0 i0 i1) tris) (push (list o0 i1 o1) tris)))
-    (push (list 0 1 3) tris) (push (list 0 3 2) tris)
-    (let ((e (* 4 samples)))
-      (push (list e (+ e 2) (+ e 3)) tris)
-      (push (list e (+ e 3) (+ e 1)) tris))
-    (list verts (nreverse tris))))
+                        collect (list (+ fcx (* r (cos ang))) (+ fcy (* r (sin ang)))))))
+    (%build-strip-wall-mesh pts-out pts-in zf0 zf1 :closed nil :cap-ends t)))
 
 (define-object hairspring-coil (mesh-solid)
   :documentation (:description "Closed Archimedean spiral ribbon balance spring.")
@@ -452,7 +426,7 @@
    ("Stem axis Z coordinate." base-z 1.58)
    ("Axial unit direction X." dir-x -0.34)
    ("Axial unit direction Y." dir-y 0.94)
-   ("Crown axial length." length 1.40)
+   ("Crown axial length." crown-length 1.40)
    ("Crown outer radius." radius 1.54)
    ("Circumferential flute count." flutes 24)
    ("Uniform geometric scale factor." scale 1.0)
@@ -460,6 +434,64 @@
   :computed-slots
   ((%mesh% (%build-fluted-crown-mesh (the base-x) (the base-y) (the base-z)
                                      (the dir-x) (the dir-y)
-                                     (the length) (the radius) (the flutes)))
+                                     (the crown-length) (the radius) (the flutes)))
    (vertices (transform-mesh-vertices self (first (the %mesh%)) (the scale) (the z-offset)))
    (triangles (coerce (second (the %mesh%)) 'simple-vector))))
+
+;;; ---------------------------------------------------------------------------
+;;; 9. Unified Placement Wrappers & Spec-Driven Repeated Parts
+;;; ---------------------------------------------------------------------------
+
+(define-object watch-ring (navarupa:tube)
+  :documentation (:description "Navarupa tube positioned using movement cx/cy/z0/z1/scale/z-offset conventions.")
+  :input-slots
+  (("Center X coordinate." cx 0.0)
+   ("Center Y coordinate." cy 0.0)
+   ("Base Z coordinate." z0 0.0)
+   ("Top Z coordinate." z1 0.1)
+   ("Outer ring radius." outer-r 1.0)
+   ("Inner ring radius." inner-r 0.5)
+   ("Circumferential segments." segments 24)
+   ("Uniform geometric scale factor." scale 1.0)
+   ("Vertical Z offset in movement frame." z-offset 0.0))
+  :computed-slots
+  ((outer-radius (* (the scale) (the outer-r)))
+   (inner-radius (* (the scale) (the inner-r)))
+   (height (* (the scale) (- (the z1) (the z0))))
+   (center (make-point (* (the scale) (the cx))
+                       (* (the scale) (the cy))
+                       (* (the scale) (+ (* 0.5 (+ (the z0) (the z1))) (the z-offset)))))))
+
+(define-object ruby-jewel (beveled-disk)
+  :documentation (:description "Synthetic ruby jewel parameterized from a single (cx cy z0 z1 radius) spec.")
+  :input-slots (("Jewel geometry spec list." spec nil))
+  :computed-slots
+  ((cx (first (the spec)))
+   (cy (second (the spec)))
+   (z0 (third (the spec)))
+   (z1 (fourth (the spec)))
+   (radius (fifth (the spec)))
+   (segments 16)))
+
+(define-object jewel-chaton (watch-ring)
+  :documentation (:description "Gold jewel setting collar parameterized from a single (cx cy z0 z1 radius) spec.")
+  :input-slots (("Jewel geometry spec list." spec nil))
+  :computed-slots
+  ((cx (first (the spec)))
+   (cy (second (the spec)))
+   (z0 (- (third (the spec)) 0.04))
+   (z1 (- (fourth (the spec)) 0.04))
+   (outer-r (* 1.36 (fifth (the spec))))
+   (inner-r (* 0.96 (fifth (the spec))))
+   (segments 16)))
+
+(define-object movement-screw (slotted-screw)
+  :documentation (:description "Slotted bridge screw parameterized from a single (cx cy z0 z1 radius slot-deg) spec.")
+  :input-slots (("Screw geometry spec list." spec nil))
+  :computed-slots
+  ((cx (first (the spec)))
+   (cy (second (the spec)))
+   (z0 (third (the spec)))
+   (z1 (fourth (the spec)))
+   (radius (fifth (the spec)))
+   (slot-deg (sixth (the spec)))))

@@ -5,9 +5,10 @@
 (asdf:defsystem #:swiss-watch-cal431
  :description
  "The Gendl™ Parametric 15 x 12 mm miniature mechanical watch movement (Cal. 431 architecture) built from closed mesh-solid parts with declarative kinematics."
- :author "Genworks International" :license "AGPL-3.0-or-later"
- :serial t :version "20261210" :depends-on (:base :geom-base)
- :around-compile "gendl-asdf:around-compile" :components
+ :author "Genworks International" :license
+ "Affero Gnu Public License (http://www.gnu.org/licenses/)" :serial t
+ :version "20261211" :depends-on (:base :geom-base) :around-compile
+ "gendl-asdf:around-compile" :components
  ((:file "source/package") (:file "source/plane-geometry")
   (:file "source/parts") (:file "source/kinematics")
   (:file "source/movement")))

@@ -3618,7 +3618,7 @@ loaded) its page too."
     (smoke-pages loaded)
     (when (member :x3dom-page loaded) (smoke-x3dom-page))
     (when (member :showcase-demos loaded)
-      (smoke "showcase-demos publish and 9 interactive routes + live build + STL"
+      (smoke "showcase-demos publish and 10 interactive routes + live build + STL"
              (lambda ()
                (uiop:symbol-call :showcase-demos :publish-showcase-demos!)
                (uiop:symbol-call :showcase-demos :run-showcase-self-test

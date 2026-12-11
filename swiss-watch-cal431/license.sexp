@@ -1,1 +1,1 @@
-"AGPL-3.0-or-later"
+"Affero Gnu Public License (http://www.gnu.org/licenses/)"

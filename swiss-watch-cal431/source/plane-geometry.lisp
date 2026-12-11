@@ -128,11 +128,6 @@ Returns (values ccw-vertices triangle-index-triples)."
         (incf voff (length pv))))
     (list (nreverse verts) (nreverse tris))))
 
-(defun finalize-mesh-data (verts tris)
-  "Convert list vertex/triangle pairs into simple-vectors."
-  (list (coerce verts 'simple-vector)
-        (coerce tris 'simple-vector)))
-
 (defun transform-mesh-vertices (object raw-vertices &optional (scale 1.0) (z-offset 0.0))
   "Convert RAW-VERTICES ((x y z) ...) using SCALE, Z-OFFSET, and OBJECT local-to-global."
   (let* ((sc (float scale 1.0))
