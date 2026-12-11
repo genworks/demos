@@ -557,15 +557,11 @@ Returns (values model param-hash-table build-ms)."
     (let* ((spec (the spec))
            (parsed (parse-number-string new-value))
            (clamped (format-control-value spec (coerce-param-value spec new-value)))
-           (same? (and parsed (< (abs (- parsed clamped)) 1d-9)))
-           (unchanged? (and (numberp (the value))
-                            (< (abs (- (the value) clamped)) 1d-9))))
+           (same? (and parsed (< (abs (- parsed clamped)) 1d-9))))
       (the (set-slot-if-needed! :last-posted-differs? (not same?) :infer-types? nil))
       (when (not same?)
         (the (set-slot! :sync-serial (1+ (the sync-serial)))))
-      (if unchanged?
-          (the root (bump-view-refresh!))
-          (the (set-slot-if-needed! :value clamped :infer-types? nil)))))))
+      (the (set-slot-if-needed! :value clamped :infer-types? nil))))))
 
 (define-object showcase-menu-control (gwl:menu-form-control)
   :documentation
@@ -594,26 +590,20 @@ Returns (values model param-hash-table build-ms)."
     (let* ((spec (the spec))
            (parsed (parse-number-string new-value))
            (coerced (coerce-param-value spec new-value))
-           (same? (and parsed (< (abs (- parsed coerced)) 1d-4)))
-           (unchanged? (and (numberp (the value))
-                            (< (abs (- (the value) coerced)) 1d-4))))
+           (same? (and parsed (< (abs (- parsed coerced)) 1d-4))))
       (the (set-slot-if-needed! :last-posted-differs? (not same?) :infer-types? nil))
       (when (not same?)
         (the (set-slot! :sync-serial (1+ (the sync-serial)))))
-      (if unchanged?
-          (the root (bump-view-refresh!))
-          (the (set-slot-if-needed! :value coerced :infer-types? nil)))))))
+      (the (set-slot-if-needed! :value coerced :infer-types? nil))))))
 
 (define-object showcase-view-control (gwl:menu-form-control)
   :documentation
-  (:description "View selector form control that refreshes the viewport when a resent selection matches the current value."
+  (:description "View selector form control bound to the active showcase viewport projection."
    :author "Genworks International")
   :functions
   ((set-actual-slot!
     (new-value)
-    (if (equalp new-value (the value))
-        (the root (bump-view-refresh!))
-        (the (set-slot-if-needed! :value new-value :infer-types? nil))))))
+    (the (set-slot-if-needed! :value new-value :infer-types? nil)))))
 
 (define-object showcase-ui (demos-common:demo-ui-mixin
                             gwl:session-control-mixin
@@ -751,7 +741,10 @@ derived engineering readouts, STL downloads, and live source code panes."
     inFlightSyncSerial = el ? Number(el.dataset.scAppliedSerial || '0') : 0;
     show();
     try {
-      return origGdlAjax.call(window, evt, params, asynch, quiet);
+      var sendParams = (inFlightIsRetry && typeof params === 'string' && params.indexOf('jsvals=') === -1)
+        ? (params + '&jsvals=%22showcase-retry%22')
+        : params;
+      return origGdlAjax.call(window, evt, sendParams, asynch, quiet);
     } finally {
       if (nextNonQuietXhr) {
         nextNonQuietXhr = false;
@@ -1232,6 +1225,11 @@ derived engineering readouts, STL downloads, and live source code panes."
   ((bump-view-refresh!
     ()
     (the (set-slot! :view-refresh-serial (1+ (the view-refresh-serial)))))
+
+   (set-js-vals!
+    (vals)
+    (when (equal vals "showcase-retry")
+      (the (bump-view-refresh!))))
 
    (control-for-spec (spec)
      (if (eq (getf spec :type) :select)
