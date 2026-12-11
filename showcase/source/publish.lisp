@@ -8,7 +8,7 @@
 ;;;; ANY WARRANTY; see <https://www.gnu.org/licenses/agpl-3.0.html>.
 
 ;;;; Publish routes (GWL publish-gwl-app over viewport-html-div), standalone
-;;;; make-gdl-app server entry point, and automated self-test for the nine
+;;;; make-gdl-app server entry point, and automated self-test for the ten
 ;;;; interactive showcase demos.
 
 (in-package :showcase-demos)
@@ -34,7 +34,7 @@
      :function (lambda (req ent) (handle-showcase-export demo :stl req ent)))))
 
 (defun publish-showcase-demos! (&key host)
-  "Publish all nine flagship interactive showcase demos under /demo/<slug>."
+  "Publish all ten flagship interactive showcase demos under /demo/<slug>."
   (gwl:with-all-servers (server)
     (let ((css-dir (merge-pathnames "css/" *demos-dir*)))
       (when (probe-file (merge-pathnames "demos-style.css" css-dir))
@@ -48,7 +48,7 @@
 (defun start-showcase-server (&key (port 9090) host)
   "Standalone runtime entry point compatible with make-gdl-app.
 Starts Gendl's web server on PORT if not already running and publishes all
-nine interactive showcase demos."
+ten interactive showcase demos."
   (unless (and (boundp 'net.aserve:*wserver*)
                net.aserve:*wserver*
                (net.aserve:wserver-socket net.aserve:*wserver*))

@@ -425,7 +425,7 @@
     :stl-sections 16
     :title "Miniature Mechanical Watch Movement"
     :badge "Precision Horology"
-    :subtitle "Parametric 15 × 12 mm manual-wind mechanical movement (Cal. 431 architecture) modeled as 69 closed mesh solids across 20 assemblies: mainplate, beveled bridges, crown and ratchet winding train, going train, 15-tooth escape wheel, pallet fork, balance wheel, overcoil hairspring, shock spring, regulator, and ruby jewels."
+    :subtitle "Parametric 15 × 12 mm manual-wind mechanical movement (Cal. 431 architecture) modeled as 69 closed mesh solids across 20 assemblies: mainplate, beveled bridges, crown and ratchet winding train, going train, 15-tooth escape wheel, pallet fork, balance wheel, flat spiral hairspring, shock spring, regulator, and ruby jewels."
     :source-system "swiss-watch-cal431"
     :package :swiss-watch-cal431
     :class "SWISS-WATCH-CAL431"
