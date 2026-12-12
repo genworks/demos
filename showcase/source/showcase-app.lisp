@@ -7,7 +7,7 @@
 ;;;; License, or (at your option) any later version.  Distributed WITHOUT
 ;;;; ANY WARRANTY; see <https://www.gnu.org/licenses/agpl-3.0.html>.
 
-;;;; Interactive 3D X_ITE web framework for the nine flagship Gallery
+;;;; Interactive 3D X_ITE web framework for the ten flagship Gallery
 ;;;; parametric CAD and architecture models.
 
 (in-package :showcase-demos)
@@ -86,6 +86,43 @@
       (cached (cdr cached))
       (t (format nil ";; Source file ~a not found." filename)))))
 
+(defun read-system-source (system-name)
+  "Read ordered source/*.lisp files for sibling ASDF SYSTEM-NAME, cached by max write-date."
+  (let* ((sys-dir (or (ignore-errors (asdf:system-source-directory system-name))
+                      (let ((demos-root (uiop:pathname-parent-directory-pathname
+                                         (uiop:pathname-parent-directory-pathname *showcase-source-dir*))))
+                        (uiop:ensure-directory-pathname (merge-pathnames system-name demos-root)))))
+         (order-file (and sys-dir (merge-pathnames "source/file-ordering.sexp" sys-dir)))
+         (key (format nil "system:~a" system-name))
+         (cached (gethash key *source-cache*)))
+    (cond
+      ((and order-file (probe-file order-file))
+       (let* ((stems (with-open-file (in order-file :direction :input :external-format :utf-8)
+                       (let ((*read-eval* nil)) (read in))))
+              (paths (loop for stem in stems
+                           for p = (merge-pathnames (format nil "source/~a.lisp" stem) sys-dir)
+                           when (probe-file p) collect (cons stem p)))
+              (mtime (loop for pair in paths maximize (or (file-write-date (cdr pair)) 0))))
+         (if (and cached (eql (car cached) mtime))
+             (cdr cached)
+             (let ((text (with-output-to-string (out)
+                           (loop for (stem . p) in paths
+                                 for idx from 0
+                                 do (when (> idx 0) (terpri out))
+                                    (format out ";;;; --- source/~a.lisp ---~%~%" stem)
+                                    (write-string (uiop:read-file-string p :external-format :utf-8) out)))))
+               (setf (gethash key *source-cache*) (cons mtime text))
+               text))))
+      (cached (cdr cached))
+      (t (format nil ";; Source files for system :~a not found." system-name)))))
+
+(defun read-demo-source (demo)
+  "Return displayed Gendl Lisp source for DEMO."
+  (let ((sys (getf demo :source-system)))
+    (if sys
+        (read-system-source sys)
+        (read-source-file (getf demo :source-file)))))
+
 (defun line-count (text)
   (if (or (null text) (zerop (length text)))
       0
@@ -93,7 +130,7 @@
         (if (char= (char text (1- (length text))) #\Newline) n (1+ n)))))
 
 ;;; ------------------------------------------------------------------
-;;; Readout & Parameter Registry for all 9 Flagship Exhibits
+;;; Readout & Parameter Registry for all 10 Flagship Exhibits
 ;;; ------------------------------------------------------------------
 
 (defun make-readout (label value &optional (unit ""))
@@ -381,7 +418,39 @@
               (make-readout "Coil Motion Ratio" (format nil "~,3f" mr) "")
               (make-readout "Effective Wheel Rate" (format nil "~,1f" wr) "N/mm")
               (make-readout "Coil-Over Length" (format nil "~,1f" sl) "mm")
-              (make-readout "Bored Wheel Mass" (format nil "~,2f" wm) "kg")))))))
+              (make-readout "Bored Wheel Mass" (format nil "~,2f" wm) "kg")))))
+
+   ;; :center/:orientation placement moves the 69 leaf solids rigidly; :kinematics pivots and axes remain in local movement coordinates.
+   (list
+    :slug "swiss-watch-cal431"
+    :stl-sections 16
+    :title "Miniature Mechanical Watch Movement"
+    :badge "Precision Horology"
+    :subtitle "Parametric 15 × 12 mm manual-wind mechanical movement (Cal. 431 architecture) modeled as 69 closed mesh solids across 20 assemblies: mainplate, beveled bridges, crown and ratchet winding train, going train, 15-tooth escape wheel, pallet fork, balance wheel, flat spiral hairspring, shock spring, regulator, and ruby jewels."
+    :source-system "swiss-watch-cal431"
+    :package :swiss-watch-cal431
+    :class "SWISS-WATCH-CAL431"
+    :hero-view '(0.48 -0.85 0.72)
+    :params
+    '((:key "beat_rate_vph"         :slot :beat-rate-vph         :label "Balance Beat Rate"      :type :integer :default 19800 :min 14400 :max 36000 :step 600 :unit "vph")
+      (:key "balance_amplitude_deg" :slot :balance-amplitude-deg :label "Balance Amplitude"      :type :number  :default 205.0 :min 60.0  :max 300.0 :step 5.0 :unit "°")
+      (:key "regulator_trim"        :slot :regulator-trim        :label "Regulator Index Trim"   :type :number  :default 0.0   :min -5.0  :max 5.0   :step 0.5 :unit "div")
+      (:key "bridge_lift_mm"        :slot :bridge-lift-mm        :label "Bridge Inspection Lift" :type :number  :default 0.0   :min 0.0   :max 4.0   :step 0.2 :unit "mm")
+      (:key "winding_speed_rpm"     :slot :winding-speed-rpm     :label "Crown Winding Speed"    :type :number  :default 6.0   :min 0.0   :max 30.0  :step 1.0 :unit "rpm")
+      (:key "movement_scale"        :slot :movement-scale        :label "Movement Scale Factor"  :type :number  :default 1.0   :min 0.5   :max 2.0   :step 0.1 :unit "×"))
+    :readouts-fn
+    (lambda (m)
+      (let* ((sc (the-object m sc))
+             (hz (the-object m beat-hz))
+             (amp (the-object m amp-deg))
+             (ratchet-rpm (abs (* 60.0 (the-object m ratchet-hz))))
+             (reg-deg (the-object m reg-angle-deg)))
+        (list (make-readout "Movement Envelope" (format nil "~,1f × ~,1f" (* 15.0 sc) (* 12.0 sc)) "mm")
+              (make-readout "Balance Frequency" (format nil "~,2f" hz) "Hz")
+              (make-readout "Effective Rate" (format-thousands (round (* 7200.0 hz))) "vph")
+              (make-readout "Balance Amplitude" (format nil "~d" (round amp)) "°")
+              (make-readout "Ratchet Wind Speed" (format nil "~,2f" ratchet-rpm) "rpm")
+              (make-readout "Regulator Pointer" (format nil "~,1@f" reg-deg) "°")))))))
 
 (defun find-showcase-demo (slug)
   "Return the showcase descriptor plist for SLUG, or NIL."
@@ -1115,8 +1184,11 @@ derived engineering readouts, STL downloads, and live source code panes."
            (title (getf demo :title))
            (badge (getf demo :badge))
            (subtitle (getf demo :subtitle))
-           (src-file (getf demo :source-file))
-           (source-text (read-source-file src-file))
+           (src-label (let ((sys (getf demo :source-system)))
+                        (if sys
+                            (format nil "~a/source/*.lisp" sys)
+                            (format nil "showcase/source/~a" (getf demo :source-file)))))
+           (source-text (read-demo-source demo))
            (src-lines (line-count source-text)))
       (with-lhtml-string ()
         (:div :class "max-w-7xl mx-auto p-6"
@@ -1168,13 +1240,13 @@ derived engineering readouts, STL downloads, and live source code panes."
 
           (:div :class "mt-6"
             (str (the (card :title "Gendl Source Code"
-                            :subtitle (format nil "Reconstituted live object definition plus complete source file (showcase/source/~a, ~d lines)."
-                                              src-file src-lines)
+                            :subtitle (format nil "Reconstituted live object definition plus complete source (~a, ~d lines)."
+                                              src-label src-lines)
                             :content (with-lhtml-string ()
                                        (str (the source-code-panes))
                                        (:details :class "border-t border-gray-200"
                                          (:summary :class "px-6 py-3 cursor-pointer select-none font-mono text-sm font-medium text-indigo-700 hover:bg-gray-50"
-                                           (fmt "Full file: showcase/source/~a (~d lines)" src-file src-lines))
+                                           (fmt "Full source: ~a (~d lines)" src-label src-lines))
                                          (:div :class "src-pane"
                                            (:pre (:code (str (escape-html source-text)))))))))))))))
 

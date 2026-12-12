@@ -1,1 +1,1 @@
-(:demos-common :yason)
+(:demos-common :yason :swiss-watch-cal431)

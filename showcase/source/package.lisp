@@ -8,7 +8,7 @@
 ;;;; ANY WARRANTY; see <https://www.gnu.org/licenses/agpl-3.0.html>.
 
 (gwl:define-package :showcase-demos
-  (:documentation "Interactive 3D X_ITE web demos for the nine flagship Gallery parametric CAD and architecture models.")
+  (:documentation "Interactive 3D X_ITE web demos for the ten flagship Gallery parametric CAD and architecture models.")
   (:export #:*showcase-demos*
            #:find-showcase-demo
            #:build-showcase-model
