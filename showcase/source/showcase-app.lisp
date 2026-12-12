@@ -7,7 +7,7 @@
 ;;;; License, or (at your option) any later version.  Distributed WITHOUT
 ;;;; ANY WARRANTY; see <https://www.gnu.org/licenses/agpl-3.0.html>.
 
-;;;; Interactive 3D X_ITE web framework for the nine flagship Gallery
+;;;; Interactive 3D X_ITE web framework for the ten flagship Gallery
 ;;;; parametric CAD and architecture models.
 
 (in-package :showcase-demos)
@@ -130,7 +130,7 @@
         (if (char= (char text (1- (length text))) #\Newline) n (1+ n)))))
 
 ;;; ------------------------------------------------------------------
-;;; Readout & Parameter Registry for all 9 Flagship Exhibits
+;;; Readout & Parameter Registry for all 10 Flagship Exhibits
 ;;; ------------------------------------------------------------------
 
 (defun make-readout (label value &optional (unit ""))
@@ -420,6 +420,7 @@
               (make-readout "Coil-Over Length" (format nil "~,1f" sl) "mm")
               (make-readout "Bored Wheel Mass" (format nil "~,2f" wm) "kg")))))
 
+   ;; :center/:orientation placement moves the 69 leaf solids rigidly; :kinematics pivots and axes remain in local movement coordinates.
    (list
     :slug "swiss-watch-cal431"
     :stl-sections 16
