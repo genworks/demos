@@ -40,6 +40,7 @@ const ALL_SLUGS = [
   'bevel-differential',
   'ventilated-disc-brake',
   'double-wishbone-suspension',
+  'swiss-watch-cal431',
 ];
 
 function findChromium() {
@@ -68,6 +69,7 @@ async function connectCdp(wsUrl) {
   const listeners = new Map();
   const consoleErrors = [];
   const failedRequests = [];
+  const reqUrlById = new Map();
 
   ws.onmessage = (m) => {
     const msg = JSON.parse(m.data);
@@ -81,11 +83,13 @@ async function connectCdp(wsUrl) {
     } else if (msg.method === 'Runtime.exceptionThrown') {
       const d = msg.params.exceptionDetails || {};
       consoleErrors.push(d.exception?.description || d.text || 'Runtime.exceptionThrown');
+    } else if (msg.method === 'Network.requestWillBeSent') {
+      reqUrlById.set(msg.params.requestId, msg.params.request?.url || msg.params.requestId);
     } else if (msg.method === 'Network.responseReceived') {
       const r = msg.params.response || {};
       if (r.status >= 400) failedRequests.push({ url: r.url, status: r.status });
     } else if (msg.method === 'Network.loadingFailed') {
-      failedRequests.push({ url: msg.params.requestId, err: msg.params.errorText || 'failed' });
+      failedRequests.push({ url: reqUrlById.get(msg.params.requestId) || msg.params.requestId, err: msg.params.errorText || 'failed' });
     }
     const fns = listeners.get(msg.method);
     if (fns) {
@@ -136,7 +140,8 @@ async function openDemo(cdp, slug) {
   await cdp.send('Page.navigate', { url: `${BASE}/demo/${slug}` });
   await waitFor(cdp.evalJS, `(() => {
     var f = document.getElementById('sc-controls-form');
-    return { ok: Boolean(f && window.gdlAjax && f.querySelectorAll('input').length > 0) };
+    var ok = Boolean(f && window.gdlAjax && f.querySelectorAll('input').length > 0);
+    return ok ? { ok: true } : { ok: false, href: location.href, ready: document.readyState, body: (document.body?.innerText || '').slice(0, 120) };
   })()`, 45000, `openDemo ${slug}`);
   await sleep(250);
 }
@@ -157,6 +162,15 @@ async function waitAjaxIdle(cdp, timeoutMs = 45000) {
     var vis = ov && ov.style.display === 'block';
     return { ok: !vis };
   })()`, timeoutMs, 'ajax idle');
+  await sleep(80);
+}
+
+async function waitQueueIdle(cdp, timeoutMs = 45000) {
+  await waitFor(cdp.evalJS, `(() => ({
+    ok: typeof window.__scIsQueueIdle === 'function'
+      ? window.__scIsQueueIdle()
+      : !(document.getElementById('demo-busy-overlay')?.style?.display === 'block')
+  }))()`, timeoutMs, 'queue idle');
   await sleep(80);
 }
 
@@ -454,9 +468,14 @@ async function readViewSnapshot(cdp) {
       .find((h) => h.textContent.includes('Live Derived Engineering Readouts'))
       ?.closest('div.bg-white');
     var vpBox = document.querySelector('div[style*="height: 540px"]');
+    var toolbar = document.querySelector('[data-sc-refresh-serial]');
+    var ov = document.getElementById('demo-busy-overlay');
     return {
       readouts: readCard ? readCard.innerText.replace(/\s+/g, ' ').trim() : '',
       vpHtml: vpBox ? vpBox.innerHTML : '',
+      refreshSerial: toolbar ? toolbar.getAttribute('data-sc-refresh-serial') : null,
+      overlayVisible: Boolean(ov && ov.style.display === 'block'),
+      sentinelIntact: Boolean(vpBox && vpBox.firstElementChild && vpBox.firstElementChild.__scUnchangedSentinel === 'ok'),
     };
   })()`);
 }
@@ -484,10 +503,17 @@ async function measureNextAjaxReply(cdp, actionFn) {
 }
 
 async function testLostReplyAfterApply(cdp) {
-  // Posting an unchanged value must yield only small sync replies (<2000 B) without altering viewport scene markup.
+  // Posting an unchanged value must yield only small sync replies (<2000 B), keep refreshSerial unchanged, and leave the viewport DOM node intact.
   await openDemo(cdp, 'ventilated-disc-brake');
+  await cdp.evalJS(`(() => {
+    var vpBox = document.querySelector('div[style*="height: 540px"]');
+    if (vpBox && vpBox.firstElementChild) vpBox.firstElementChild.__scUnchangedSentinel = 'ok';
+    return true;
+  })()`);
   const beforeUnchangedSnap = await readViewSnapshot(cdp);
   assert.ok(beforeUnchangedSnap.vpHtml.length > 50, 'Expected non-empty viewport scene markup before 310.0 post');
+  assert.ok(beforeUnchangedSnap.refreshSerial !== null, 'Expected data-sc-refresh-serial attribute on viewport toolbar');
+  assert.equal(beforeUnchangedSnap.sentinelIntact, true, 'Expected viewport DOM sentinel armed before 310.0 post');
   const unchangedSizes = await measureNextAjaxReply(cdp, async () => {
     await focusField(cdp, 0);
     await selectAndType(cdp, '310.0');
@@ -497,6 +523,8 @@ async function testLostReplyAfterApply(cdp) {
   assert.ok(unchangedSizes.length >= 1, `Expected >=1 /gdlAjax reply for unchanged 310.0 post, got ${unchangedSizes.length}`);
   assert.ok(unchangedSizes.every((b) => b < 2000),
             `Expected all unchanged 310.0 replies < 2000 B (no view refresh), got [${unchangedSizes.join(', ')}]`);
+  assert.equal(unchangedSnap.refreshSerial, beforeUnchangedSnap.refreshSerial, 'Expected unchanged 310.0 post not to bump view-refresh-serial');
+  assert.equal(unchangedSnap.sentinelIntact, true, 'Expected unchanged 310.0 post not to replace viewport DOM node');
   assert.equal(unchangedSnap.vpHtml, beforeUnchangedSnap.vpHtml, 'Expected unchanged 310.0 post not to alter viewport scene markup');
 
   // Cases 1-3: Reply lost AFTER server applied 330, then visitor sets field back to 310 (Tab / Enter).
@@ -508,6 +536,8 @@ async function testLostReplyAfterApply(cdp) {
       const initSnap = await readViewSnapshot(cdp);
       if (kind === 'timeout') await cdp.evalJS('window.__scInFlightTimeoutMs = 1200');
       let sentCount = 0;
+      let droppedCount = 0;
+      let retryMarkedCount = 0;
       const dropNetworkIds = new Set();
       const ajaxReqIds = new Set();
       const resendReplyBytes = [];
@@ -527,6 +557,10 @@ async function testLostReplyAfterApply(cdp) {
         const isResponseStage = ev.responseStatusCode !== undefined || ev.responseErrorReason !== undefined;
         if (!isResponseStage) {
           sentCount++;
+          if (ev.request.url.includes('showcase-retry') ||
+              (ev.request.postData && ev.request.postData.includes('showcase-retry'))) {
+            retryMarkedCount++;
+          }
           if (sentCount <= dropBudgetStart && ev.networkId) {
             dropNetworkIds.add(ev.networkId);
           }
@@ -538,6 +572,7 @@ async function testLostReplyAfterApply(cdp) {
         }
         if (ev.networkId && dropNetworkIds.has(ev.networkId)) {
           dropNetworkIds.delete(ev.networkId);
+          droppedCount++;
           if (kind === 'timeout') {
             // Hold Response indefinitely so browser aborts after server applied 330
             return;
@@ -604,10 +639,13 @@ async function testLostReplyAfterApply(cdp) {
       const pre = await readState(cdp, 0, 'disc_diameter');
       await reloadAndWait(cdp);
       const rel = await readState(cdp, 0, 'disc_diameter');
+      if (droppedCount !== dropBudgetStart || retryMarkedCount < 1) {
+        failures.push(`${kind}x${dropBudgetStart}-counts(dropped=${droppedCount}!=${dropBudgetStart},retry=${retryMarkedCount})`);
+      }
       if (Number(pre.field) !== 310 || Number(pre.stlVal) !== 310 || Number(rel.field) !== 310) {
         failures.push(`${kind}x${dropBudgetStart}(field=${pre.field},stl=${pre.stlVal},reload=${rel.field})`);
       }
-      results.push(`${kind}x${dropBudgetStart}=${pre.field}/${pre.stlVal}/${rel.field}`);
+      results.push(`${kind}x${dropBudgetStart}=${pre.field}/${pre.stlVal}/${rel.field}(d${droppedCount},r${retryMarkedCount})`);
     }
   }
 
@@ -617,8 +655,19 @@ async function testLostReplyAfterApply(cdp) {
     await openDemo(cdp, 'ventilated-disc-brake');
     const initSnap = await readViewSnapshot(cdp);
     let firstReqId = null;
+    let droppedA = 0;
+    let retryA = 0;
     const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
       if (!ev.request.url.includes('/gdlAjax')) {
+        await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+        return;
+      }
+      const isResponseStage = ev.responseStatusCode !== undefined || ev.responseErrorReason !== undefined;
+      if (!isResponseStage) {
+        if (ev.request.url.includes('showcase-retry') ||
+            (ev.request.postData && ev.request.postData.includes('showcase-retry'))) {
+          retryA++;
+        }
         await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
         return;
       }
@@ -628,8 +677,14 @@ async function testLostReplyAfterApply(cdp) {
       }
       await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
     });
-    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/gdlAjax*', requestStage: 'Response' }] });
+    await cdp.send('Fetch.enable', {
+      patterns: [
+        { urlPattern: '*/gdlAjax*', requestStage: 'Request' },
+        { urlPattern: '*/gdlAjax*', requestStage: 'Response' },
+      ],
+    });
     let settleBytes = [];
+    let overlayAfterFail = true;
     try {
       await focusField(cdp, 0);
       await selectAndType(cdp, '330');
@@ -638,15 +693,17 @@ async function testLostReplyAfterApply(cdp) {
       // Visitor returns and edits field before failing response lands
       await focusField(cdp, 0);
       await selectAndType(cdp, '33');
+      droppedA++;
       await cdp.send('Fetch.failRequest', { requestId: firstReqId, errorReason: 'ConnectionReset' });
-      await waitAjaxIdle(cdp, 20000);
-      await cdp.send('Fetch.disable');
+      await waitQueueIdle(cdp, 20000);
+      overlayAfterFail = (await readViewSnapshot(cdp)).overlayVisible;
 
       settleBytes = await measureNextAjaxReply(cdp, async () => {
         await focusField(cdp, 0);
         await selectAndType(cdp, '330');
         await pressKey(cdp, 'Tab', 'Tab', 9);
       });
+      await cdp.send('Fetch.disable');
     } finally {
       offFetch();
       await cdp.send('Fetch.disable').catch(() => {});
@@ -655,12 +712,14 @@ async function testLostReplyAfterApply(cdp) {
     const snapA = await readViewSnapshot(cdp);
     await reloadAndWait(cdp);
     const relA = await readState(cdp, 0, 'disc_diameter');
+    if (overlayAfterFail) failures.push('seqA-overlay-stuck');
+    if (droppedA !== 1 || retryA < 1) failures.push(`seqA-counts(d=${droppedA},r=${retryA})`);
     if (Number(afterA.field) !== 330 || Number(afterA.stlVal) !== 330 ||
         snapA.readouts === initSnap.readouts || Number(relA.field) !== 330 ||
         !settleBytes.some((b) => b > 50000)) {
       failures.push(`seqA(field=${afterA.field},stl=${afterA.stlVal},readoutsSame=${snapA.readouts === initSnap.readouts},reload=${relA.field},bytes=${settleBytes.join(',')})`);
     }
-    results.push(`seqA=${afterA.field}/${afterA.stlVal}/${relA.field}`);
+    results.push(`seqA=${afterA.field}/${afterA.stlVal}/${relA.field}(d${droppedA},r${retryA})`);
   }
 
   // Settling-post B: 330 applied server-side, reply held in flight while visitor queues 340 then back to 330 ->
@@ -669,6 +728,8 @@ async function testLostReplyAfterApply(cdp) {
     await openDemo(cdp, 'ventilated-disc-brake');
     const initSnap = await readViewSnapshot(cdp);
     let heldReqId = null;
+    let droppedB = 0;
+    let retryB = 0;
     const ajaxNetIds = new Set();
     const replyBytes = [];
     const offReq = cdp.on('Network.requestWillBeSent', (ev) => {
@@ -684,13 +745,27 @@ async function testLostReplyAfterApply(cdp) {
         await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
         return;
       }
+      const isResponseStage = ev.responseStatusCode !== undefined || ev.responseErrorReason !== undefined;
+      if (!isResponseStage) {
+        if (ev.request.url.includes('showcase-retry') ||
+            (ev.request.postData && ev.request.postData.includes('showcase-retry'))) {
+          retryB++;
+        }
+        await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+        return;
+      }
       if (!heldReqId) {
         heldReqId = ev.requestId;
         return;
       }
       await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
     });
-    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/gdlAjax*', requestStage: 'Response' }] });
+    await cdp.send('Fetch.enable', {
+      patterns: [
+        { urlPattern: '*/gdlAjax*', requestStage: 'Request' },
+        { urlPattern: '*/gdlAjax*', requestStage: 'Response' },
+      ],
+    });
     try {
       await focusField(cdp, 0);
       await selectAndType(cdp, '330');
@@ -703,8 +778,9 @@ async function testLostReplyAfterApply(cdp) {
       await focusField(cdp, 0);
       await selectAndType(cdp, '330');
       await pressKey(cdp, 'Tab', 'Tab', 9);
+      droppedB++;
       await cdp.send('Fetch.failRequest', { requestId: heldReqId, errorReason: 'ConnectionReset' });
-      await waitAjaxIdle(cdp, 20000);
+      await waitQueueIdle(cdp, 20000);
       await cdp.send('Fetch.disable');
     } finally {
       offFetch();
@@ -716,12 +792,108 @@ async function testLostReplyAfterApply(cdp) {
     const snapB = await readViewSnapshot(cdp);
     await reloadAndWait(cdp);
     const relB = await readState(cdp, 0, 'disc_diameter');
+    if (snapB.overlayVisible) failures.push('seqB-overlay-stuck');
+    if (droppedB !== 1 || retryB < 1) failures.push(`seqB-counts(d=${droppedB},r=${retryB})`);
     if (Number(afterB.field) !== 330 || Number(afterB.stlVal) !== 330 ||
         snapB.readouts === initSnap.readouts || Number(relB.field) !== 330 ||
         !replyBytes.some((b) => b > 50000)) {
       failures.push(`seqB(field=${afterB.field},stl=${afterB.stlVal},readoutsSame=${snapB.readouts === initSnap.readouts},reload=${relB.field},bytes=${replyBytes.join(',')})`);
     }
-    results.push(`seqB=${afterB.field}/${afterB.stlVal}/${relB.field}`);
+    results.push(`seqB=${afterB.field}/${afterB.stlVal}/${relB.field}(d${droppedB},r${retryB})`);
+  }
+
+  // Cross-control refresh clears stale scReplyLost on A when B triggers a full view refresh.
+  {
+    await openDemo(cdp, 'ventilated-disc-brake');
+    let sentC = 0;
+    let droppedC = 0;
+    let retryC = 0;
+    const dropIds = new Set();
+    const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
+      if (!ev.request.url.includes('/gdlAjax')) {
+        await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+        return;
+      }
+      const isResponseStage = ev.responseStatusCode !== undefined || ev.responseErrorReason !== undefined;
+      if (!isResponseStage) {
+        sentC++;
+        if (ev.request.url.includes('showcase-retry') ||
+            (ev.request.postData && ev.request.postData.includes('showcase-retry'))) {
+          retryC++;
+        }
+        if (sentC <= 2 && ev.networkId) dropIds.add(ev.networkId);
+        await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+        return;
+      }
+      if (ev.networkId && dropIds.has(ev.networkId)) {
+        dropIds.delete(ev.networkId);
+        droppedC++;
+        await cdp.send('Fetch.failRequest', { requestId: ev.requestId, errorReason: 'ConnectionReset' }).catch(() => {});
+        return;
+      }
+      await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+    });
+    await cdp.send('Fetch.enable', {
+      patterns: [
+        { urlPattern: '*/gdlAjax*', requestStage: 'Request' },
+        { urlPattern: '*/gdlAjax*', requestStage: 'Response' },
+      ],
+    });
+    try {
+      await focusField(cdp, 0);
+      await selectAndType(cdp, '330');
+      await pressKey(cdp, 'Tab', 'Tab', 9);
+      await waitQueueIdle(cdp, 20000);
+      await cdp.send('Fetch.disable');
+    } finally {
+      offFetch();
+      await cdp.send('Fetch.disable').catch(() => {});
+    }
+    const lostBeforeB = await cdp.evalJS(`(() => {
+      var el = document.querySelectorAll('#sc-controls-form input[type="number"], #sc-controls-form input[type="text"]')[0];
+      return el?.dataset?.scReplyLost || null;
+    })()`);
+    const bRefreshBytes = await measureNextAjaxReply(cdp, async () => {
+      await focusField(cdp, 1);
+      await selectAndType(cdp, '30');
+      await pressKey(cdp, 'Tab', 'Tab', 9);
+    });
+    const lostAfterB = await cdp.evalJS(`(() => {
+      var el = document.querySelectorAll('#sc-controls-form input[type="number"], #sc-controls-form input[type="text"]')[0];
+      return el?.dataset?.scReplyLost || null;
+    })()`);
+    await cdp.evalJS(`(() => {
+      var vpBox = document.querySelector('div[style*="height: 540px"]');
+      if (vpBox && vpBox.firstElementChild) vpBox.firstElementChild.__scUnchangedSentinel = 'ok';
+      return true;
+    })()`);
+    const snapBeforeA2 = await readViewSnapshot(cdp);
+    let aSameRetryPosts = 0;
+    const offReqA2 = cdp.on('Network.requestWillBeSent', (ev) => {
+      const u = ev.request?.url || '';
+      const pd = ev.request?.postData || '';
+      if (u.includes('/gdlAjax') && (u.includes('showcase-retry') || pd.includes('showcase-retry'))) {
+        aSameRetryPosts++;
+      }
+    });
+    let aSameBytes = [];
+    try {
+      aSameBytes = await measureNextAjaxReply(cdp, async () => {
+        await focusField(cdp, 0);
+        await selectAndType(cdp, '330');
+        await pressKey(cdp, 'Tab', 'Tab', 9);
+      });
+    } finally {
+      offReqA2();
+    }
+    const snapAfterA2 = await readViewSnapshot(cdp);
+    if (droppedC !== 2 || retryC !== 1 || lostBeforeB !== '1' ||
+        !bRefreshBytes.some((b) => b > 50000) || lostAfterB !== null ||
+        aSameRetryPosts !== 0 || !aSameBytes.length || !aSameBytes.every((b) => b < 2000) ||
+        snapAfterA2.refreshSerial !== snapBeforeA2.refreshSerial || !snapAfterA2.sentinelIntact) {
+      failures.push(`crossCtrl(d=${droppedC},r=${retryC},lostBeforeB=${lostBeforeB},bMax=${Math.max(0, ...bRefreshBytes)},lostAfterB=${lostAfterB},aRetry=${aSameRetryPosts},aBytes=${aSameBytes.join(',')},serial=${snapBeforeA2.refreshSerial}->${snapAfterA2.refreshSerial},sentinel=${snapAfterA2.sentinelIntact})`);
+    }
+    results.push(`crossCtrl=d${droppedC}/r${retryC}/aMax${Math.max(0, ...aSameBytes)}`);
   }
 
   assert.equal(failures.length, 0, `LOST_REPLY_AFTER_APPLY_FAIL: ${failures.join(', ')}`);

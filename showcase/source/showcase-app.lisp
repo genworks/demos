@@ -710,10 +710,10 @@ derived engineering readouts, STL downloads, and live source code panes."
    ;; Keep demo-ui-mixin's delayed visual rebuild overlay without stealing active focus on Tab/Shift+Tab/Enter,
    ;; serialize non-quiet /gdlAjax control posts through a single-flight coalescing queue (latest per field),
    ;; compute click offsets relative to the enclosing container at click time so DOM replacement cannot lose them,
-   ;; bound stalled requests at 120 s (well above slowest model rebuilds), treat server state as unknown and
-   ;; attach the showcase-retry marker both on automatic resends (unless the visitor is actively editing that
-   ;; focused field) and on any subsequent post settling a control whose prior reply failed or timed out,
-   ;; and drop queued un-dispatched edits on reload.
+   ;; bound stalled requests at 120 s (well above slowest model rebuilds), queue at most one automatic resend after
+   ;; a lost initial post (skipped while actively editing that focused field; a resend's own failure queues no
+   ;; further resend), attach the showcase-retry marker on resends and subsequent posts settling a control whose
+   ;; prior reply failed or timed out (cleared on 2xx or another control's view refresh), and drop queued edits on reload.
    (busy-overlay-js "
 (function () {
   var count = 0, overlay = null, pill = null, timer = null;
@@ -860,6 +860,9 @@ derived engineering readouts, STL downloads, and live source code panes."
   window.__scIsInFlightFor = function (id) {
     return Boolean(inFlight && inFlightCtrlId && inFlightCtrlId === id);
   };
+  window.__scIsQueueIdle = function () {
+    return !inFlight && count === 0 && pendingQueue.size === 0;
+  };
   window.__scInFlightTimeoutMs = DEFAULT_TIMEOUT_MS;
   var origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url, asynch) {
@@ -913,7 +916,7 @@ derived engineering readouts, STL downloads, and live source code panes."
                   el.dataset.scLastSubmitted = reqPostedVal;
                 }
               } else {
-                // Reply failed or timed out: server state is now unknown; flag control so any settling post carries showcase-retry, and queue an auto-resend unless already pending.
+                // Reply failed or timed out: server state is now unknown; flag control so any settling post carries showcase-retry, and queue one auto-resend unless already pending or this request was itself a resend.
                 el.dataset.scReplyLost = '1';
                 delete el.dataset.scLastSubmitted;
                 if (!pendingQueue.has('id:' + reqCtrlId)) {
@@ -1001,6 +1004,16 @@ derived engineering readouts, STL downloads, and live source code panes."
         el.dataset.scLastPosted = val;
       }
       el.dataset.scLastSubmitted = val;
+    }
+  };
+  window.__scOnViewRefreshed = function () {
+    var form = document.getElementById('sc-controls-form');
+    if (!form) return;
+    var ctrls = form.querySelectorAll('input, select');
+    for (var i = 0; i < ctrls.length; i++) {
+      var ctrl = ctrls[i];
+      if (window.__scIsInFlightFor && window.__scIsInFlightFor(ctrl.id)) continue;
+      delete ctrl.dataset.scReplyLost;
     }
   };
   window.addEventListener('DOMContentLoaded', function () {
@@ -1103,8 +1116,8 @@ derived engineering readouts, STL downloads, and live source code panes."
    ;; The View <select> sits outside viewport-area so replies do not replace it or drop its focus.
    (viewport-toolbar-html
     (with-lhtml-string ()
-      (progn (the view-refresh-serial) nil)
       (:div :class "absolute right-1 top-1 z-10 flex overflow-hidden rounded bg-white/80 text-xs shadow backdrop-blur select-none"
+            :data-sc-refresh-serial (princ-to-string (the view-refresh-serial))
         (dolist (choice '((:x-ite "Shaded") (:svg "Wireframe") (:hidden-line "Hidden line")))
           (let ((active? (eql (first choice) (the graphics-format))))
             (htm (:span :class (if active?
@@ -1250,8 +1263,11 @@ derived engineering readouts, STL downloads, and live source code panes."
                                          (:div :class "src-pane"
                                            (:pre (:code (str (escape-html source-text)))))))))))))))
 
+   ;; Runtime slot keeps with-form-string's :on-submit non-constant for Allegro reachability checks.
+   (controls-form-on-submit "return false;")
+
    (control-form
-    (with-form-string (:id "sc-controls-form" :class "space-y-4" :on-submit "return false;")
+    (with-form-string (:id "sc-controls-form" :class "space-y-4" :on-submit (the controls-form-on-submit))
       (dolist (spec (the param-specs))
         (let* ((unit (or (getf spec :unit) ""))
                (lo (getf spec :min))
@@ -1341,10 +1357,12 @@ derived engineering readouts, STL downloads, and live source code panes."
                                          ""))
 
    (stats-section :type 'gwl:base-html-div
-                  :inner-html (the stats-row))
+                  :inner-html (the stats-row)
+                  :js-to-eval "window.__scOnViewRefreshed && window.__scOnViewRefreshed();")
 
    (download-section :type 'gwl:base-html-div
-                     :inner-html (the download-buttons))))
+                     :inner-html (the download-buttons)
+                     :js-to-eval "window.__scOnViewRefreshed && window.__scOnViewRefreshed();")))
 
 (defun handle-showcase-export (demo kind req ent)
   (let ((slug (getf demo :slug))
