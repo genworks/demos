@@ -642,7 +642,8 @@ derived engineering readouts, STL downloads, and live source code panes."
    ;; serialize non-quiet /gdlAjax control posts through a single-flight coalescing queue (latest per field),
    ;; compute click offsets relative to the enclosing container at click time so DOM replacement cannot lose them,
    ;; bound stalled requests at 120 s (well above slowest model rebuilds), treat server state as unknown and
-   ;; auto-resend once when a reply fails or times out (unless the visitor is actively editing that focused field),
+   ;; attach the showcase-retry marker both on automatic resends (unless the visitor is actively editing that
+   ;; focused field) and on any subsequent post settling a control whose prior reply failed or timed out,
    ;; and drop queued un-dispatched edits on reload.
    (busy-overlay-js "
 (function () {
@@ -741,7 +742,8 @@ derived engineering readouts, STL downloads, and live source code panes."
     inFlightSyncSerial = el ? Number(el.dataset.scAppliedSerial || '0') : 0;
     show();
     try {
-      var sendParams = (inFlightIsRetry && typeof params === 'string' && params.indexOf('jsvals=') === -1)
+      var needsRetryMarker = inFlightIsRetry || Boolean(el && el.dataset.scReplyLost === '1');
+      var sendParams = (needsRetryMarker && typeof params === 'string' && params.indexOf('jsvals=') === -1)
         ? (params + '&jsvals=%22showcase-retry%22')
         : params;
       return origGdlAjax.call(window, evt, sendParams, asynch, quiet);
@@ -781,6 +783,7 @@ derived engineering readouts, STL downloads, and live source code panes."
       }
       sendImmediate(job.evtSnap || null, job.params, job.asynch, job.quiet, job.ctrlId, job.postedVal, false);
     }
+    if (!inFlight && count === 0 && pendingQueue.size === 0) hide();
   }
   window.__scHasPendingPost = function (id) {
     return pendingQueue.has('id:' + id);
@@ -836,11 +839,13 @@ derived engineering readouts, STL downloads, and live source code panes."
             var el = document.getElementById(reqCtrlId);
             if (el) {
               if (ok) {
+                delete el.dataset.scReplyLost;
                 if (Number(el.dataset.scAppliedSerial || '0') === reqSyncSerial) {
                   el.dataset.scLastSubmitted = reqPostedVal;
                 }
               } else {
-                // Reply failed or timed out: server state is now unknown; resend once when queue frees (skipped in drainQueue if visitor is editing focused field).
+                // Reply failed or timed out: server state is now unknown; flag control so any settling post carries showcase-retry, and queue an auto-resend unless already pending.
+                el.dataset.scReplyLost = '1';
                 delete el.dataset.scLastSubmitted;
                 if (!pendingQueue.has('id:' + reqCtrlId)) {
                   delete el.dataset.scLastPosted;

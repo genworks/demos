@@ -454,14 +454,9 @@ async function readViewSnapshot(cdp) {
       .find((h) => h.textContent.includes('Live Derived Engineering Readouts'))
       ?.closest('div.bg-white');
     var vpBox = document.querySelector('div[style*="height: 540px"]');
-    var vpEl = document.querySelector('x3d-canvas') || document.querySelector('[id$="-x-ite-section"]');
-    var prev = window.__scTrackedVpEl || null;
-    var changed = Boolean(prev && vpEl && prev !== vpEl);
-    window.__scTrackedVpEl = vpEl || null;
     return {
       readouts: readCard ? readCard.innerText.replace(/\s+/g, ' ').trim() : '',
       vpHtml: vpBox ? vpBox.innerHTML : '',
-      vpNodeChanged: changed,
     };
   })()`);
 }
@@ -489,9 +484,10 @@ async function measureNextAjaxReply(cdp, actionFn) {
 }
 
 async function testLostReplyAfterApply(cdp) {
-  // Posting an unchanged value must yield a small sync reply (<2000 B) without reloading the viewport node.
+  // Posting an unchanged value must yield only small sync replies (<2000 B) without altering viewport scene markup.
   await openDemo(cdp, 'ventilated-disc-brake');
-  await readViewSnapshot(cdp);
+  const beforeUnchangedSnap = await readViewSnapshot(cdp);
+  assert.ok(beforeUnchangedSnap.vpHtml.length > 50, 'Expected non-empty viewport scene markup before 310.0 post');
   const unchangedSizes = await measureNextAjaxReply(cdp, async () => {
     await focusField(cdp, 0);
     await selectAndType(cdp, '310.0');
@@ -499,8 +495,9 @@ async function testLostReplyAfterApply(cdp) {
   });
   const unchangedSnap = await readViewSnapshot(cdp);
   assert.ok(unchangedSizes.length >= 1, `Expected >=1 /gdlAjax reply for unchanged 310.0 post, got ${unchangedSizes.length}`);
-  assert.ok(unchangedSizes[0] < 2000, `Expected unchanged 310.0 reply < 2000 B (no view refresh), got ${unchangedSizes[0]} B`);
-  assert.equal(unchangedSnap.vpNodeChanged, false, 'Expected unchanged 310.0 post not to replace viewport DOM node');
+  assert.ok(unchangedSizes.every((b) => b < 2000),
+            `Expected all unchanged 310.0 replies < 2000 B (no view refresh), got [${unchangedSizes.join(', ')}]`);
+  assert.equal(unchangedSnap.vpHtml, beforeUnchangedSnap.vpHtml, 'Expected unchanged 310.0 post not to alter viewport scene markup');
 
   // Cases 1-3: Reply lost AFTER server applied 330, then visitor sets field back to 310 (Tab / Enter).
   const results = [];
@@ -510,8 +507,8 @@ async function testLostReplyAfterApply(cdp) {
       await openDemo(cdp, 'ventilated-disc-brake');
       const initSnap = await readViewSnapshot(cdp);
       if (kind === 'timeout') await cdp.evalJS('window.__scInFlightTimeoutMs = 1200');
-      let dropBudget = dropBudgetStart;
       let sentCount = 0;
+      const dropNetworkIds = new Set();
       const ajaxReqIds = new Set();
       const resendReplyBytes = [];
       const offReq = cdp.on('Network.requestWillBeSent', (ev) => {
@@ -530,14 +527,17 @@ async function testLostReplyAfterApply(cdp) {
         const isResponseStage = ev.responseStatusCode !== undefined || ev.responseErrorReason !== undefined;
         if (!isResponseStage) {
           sentCount++;
+          if (sentCount <= dropBudgetStart && ev.networkId) {
+            dropNetworkIds.add(ev.networkId);
+          }
           if (kind === 'timeout' && sentCount >= dropBudgetStart) {
             await cdp.evalJS('window.__scInFlightTimeoutMs = 120000').catch(() => {});
           }
           await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
           return;
         }
-        if (dropBudget > 0) {
-          dropBudget--;
+        if (ev.networkId && dropNetworkIds.has(ev.networkId)) {
+          dropNetworkIds.delete(ev.networkId);
           if (kind === 'timeout') {
             // Hold Response indefinitely so browser aborts after server applied 330
             return;
@@ -559,9 +559,10 @@ async function testLostReplyAfterApply(cdp) {
         await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
       });
       await cdp.send('Fetch.enable', {
-        patterns: kind === 'timeout'
-          ? [{ urlPattern: '*/gdlAjax*', requestStage: 'Request' }, { urlPattern: '*/gdlAjax*', requestStage: 'Response' }]
-          : [{ urlPattern: '*/gdlAjax*', requestStage: 'Response' }],
+        patterns: [
+          { urlPattern: '*/gdlAjax*', requestStage: 'Request' },
+          { urlPattern: '*/gdlAjax*', requestStage: 'Response' },
+        ],
       });
 
       try {
@@ -577,9 +578,9 @@ async function testLostReplyAfterApply(cdp) {
           const fullViewOk = resendReplyBytes.some((b) => b > 50000);
           if (Number(mid.field) !== 330 || Number(mid.stlVal) !== 330 ||
               midSnap.readouts === initSnap.readouts ||
-              (!midSnap.vpNodeChanged && midSnap.vpHtml === initSnap.vpHtml) ||
+              midSnap.vpHtml === initSnap.vpHtml ||
               !fullViewOk) {
-            failures.push(`${kind}x1-resend(field=${mid.field},stl=${mid.stlVal},readoutsSame=${midSnap.readouts === initSnap.readouts},vpChanged=${midSnap.vpNodeChanged || midSnap.vpHtml !== initSnap.vpHtml},bytes=${resendReplyBytes.join(',')})`);
+            failures.push(`${kind}x1-resend(field=${mid.field},stl=${mid.stlVal},readoutsSame=${midSnap.readouts === initSnap.readouts},vpChanged=${midSnap.vpHtml !== initSnap.vpHtml},bytes=${resendReplyBytes.join(',')})`);
           }
         }
 
@@ -609,6 +610,120 @@ async function testLostReplyAfterApply(cdp) {
       results.push(`${kind}x${dropBudgetStart}=${pre.field}/${pre.stlVal}/${rel.field}`);
     }
   }
+
+  // Settling-post A: 330 applied server-side, reply lost while visitor is actively editing field ->
+  // auto-resend is skipped in drainQueue, then visitor finishes typing 330 + Tab -> must still refresh full view.
+  {
+    await openDemo(cdp, 'ventilated-disc-brake');
+    const initSnap = await readViewSnapshot(cdp);
+    let firstReqId = null;
+    const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
+      if (!ev.request.url.includes('/gdlAjax')) {
+        await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+        return;
+      }
+      if (!firstReqId) {
+        firstReqId = ev.requestId;
+        return;
+      }
+      await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+    });
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/gdlAjax*', requestStage: 'Response' }] });
+    let settleBytes = [];
+    try {
+      await focusField(cdp, 0);
+      await selectAndType(cdp, '330');
+      await pressKey(cdp, 'Tab', 'Tab', 9);
+      await waitFor(() => ({ ok: Boolean(firstReqId) }), '', 15000, 'Seq A first reply');
+      // Visitor returns and edits field before failing response lands
+      await focusField(cdp, 0);
+      await selectAndType(cdp, '33');
+      await cdp.send('Fetch.failRequest', { requestId: firstReqId, errorReason: 'ConnectionReset' });
+      await waitAjaxIdle(cdp, 20000);
+      await cdp.send('Fetch.disable');
+
+      settleBytes = await measureNextAjaxReply(cdp, async () => {
+        await focusField(cdp, 0);
+        await selectAndType(cdp, '330');
+        await pressKey(cdp, 'Tab', 'Tab', 9);
+      });
+    } finally {
+      offFetch();
+      await cdp.send('Fetch.disable').catch(() => {});
+    }
+    const afterA = await readState(cdp, 0, 'disc_diameter');
+    const snapA = await readViewSnapshot(cdp);
+    await reloadAndWait(cdp);
+    const relA = await readState(cdp, 0, 'disc_diameter');
+    if (Number(afterA.field) !== 330 || Number(afterA.stlVal) !== 330 ||
+        snapA.readouts === initSnap.readouts || Number(relA.field) !== 330 ||
+        !settleBytes.some((b) => b > 50000)) {
+      failures.push(`seqA(field=${afterA.field},stl=${afterA.stlVal},readoutsSame=${snapA.readouts === initSnap.readouts},reload=${relA.field},bytes=${settleBytes.join(',')})`);
+    }
+    results.push(`seqA=${afterA.field}/${afterA.stlVal}/${relA.field}`);
+  }
+
+  // Settling-post B: 330 applied server-side, reply held in flight while visitor queues 340 then back to 330 ->
+  // no auto-resend queued because pendingQueue has id, then queued 330 must still refresh full view.
+  {
+    await openDemo(cdp, 'ventilated-disc-brake');
+    const initSnap = await readViewSnapshot(cdp);
+    let heldReqId = null;
+    const ajaxNetIds = new Set();
+    const replyBytes = [];
+    const offReq = cdp.on('Network.requestWillBeSent', (ev) => {
+      if (ev.request?.url?.includes('/gdlAjax')) ajaxNetIds.add(ev.requestId);
+    });
+    const offFin = cdp.on('Network.loadingFinished', async (ev) => {
+      if (!ajaxNetIds.has(ev.requestId)) return;
+      const body = await cdp.send('Network.getResponseBody', { requestId: ev.requestId }).catch(() => null);
+      replyBytes.push(body ? Buffer.byteLength(body.body || '', body.base64Encoded ? 'base64' : 'utf8') : (ev.encodedDataLength || 0));
+    });
+    const offFetch = cdp.on('Fetch.requestPaused', async (ev) => {
+      if (!ev.request.url.includes('/gdlAjax')) {
+        await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+        return;
+      }
+      if (!heldReqId) {
+        heldReqId = ev.requestId;
+        return;
+      }
+      await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+    });
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/gdlAjax*', requestStage: 'Response' }] });
+    try {
+      await focusField(cdp, 0);
+      await selectAndType(cdp, '330');
+      await pressKey(cdp, 'Tab', 'Tab', 9);
+      await waitFor(() => ({ ok: Boolean(heldReqId) }), '', 15000, 'Seq B held reply');
+      // Queue 340 then back to 330 on the same control while initial 330 is still in flight
+      await focusField(cdp, 0);
+      await selectAndType(cdp, '340');
+      await pressKey(cdp, 'Tab', 'Tab', 9);
+      await focusField(cdp, 0);
+      await selectAndType(cdp, '330');
+      await pressKey(cdp, 'Tab', 'Tab', 9);
+      await cdp.send('Fetch.failRequest', { requestId: heldReqId, errorReason: 'ConnectionReset' });
+      await waitAjaxIdle(cdp, 20000);
+      await cdp.send('Fetch.disable');
+    } finally {
+      offFetch();
+      offReq();
+      offFin();
+      await cdp.send('Fetch.disable').catch(() => {});
+    }
+    const afterB = await readState(cdp, 0, 'disc_diameter');
+    const snapB = await readViewSnapshot(cdp);
+    await reloadAndWait(cdp);
+    const relB = await readState(cdp, 0, 'disc_diameter');
+    if (Number(afterB.field) !== 330 || Number(afterB.stlVal) !== 330 ||
+        snapB.readouts === initSnap.readouts || Number(relB.field) !== 330 ||
+        !replyBytes.some((b) => b > 50000)) {
+      failures.push(`seqB(field=${afterB.field},stl=${afterB.stlVal},readoutsSame=${snapB.readouts === initSnap.readouts},reload=${relB.field},bytes=${replyBytes.join(',')})`);
+    }
+    results.push(`seqB=${afterB.field}/${afterB.stlVal}/${relB.field}`);
+  }
+
   assert.equal(failures.length, 0, `LOST_REPLY_AFTER_APPLY_FAIL: ${failures.join(', ')}`);
   console.log(`LOST_REPLY_AFTER_APPLY_PASS: ${results.join(' ')}`);
 }
