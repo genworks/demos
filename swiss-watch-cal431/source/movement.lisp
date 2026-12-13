@@ -330,7 +330,7 @@
    (pallet-cy 0.25)
    (crown-phase-deg (- 292.0 (* 0.43 (/ 360.0 22.0))))
    (ratchet-phase-deg (- 112.0 (* 0.93 (/ 360.0 42.0))))
-   (display-controls (list :skybox '(:preset :horology-bench) :color '(0.68 0.67 0.64))))
+   (display-controls (list :skybox '(:label "Horology Bench" :zenith "#10151d" :horizon "#232c3b" :ground "#0b0e14" :stars nil :sun-dir (0.55 -0.45 0.85) :sun-color "#fff2da") :color '(0.68 0.67 0.64))))
 
   :objects
   ((mainplate
