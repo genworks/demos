@@ -1264,12 +1264,12 @@ the model with one panel under it, the inputs or the tree."
                                                                  (esc (fourth entry))
                                                                  (fmt " -- ~a~:[~; (from your balance)~]" (money-text (* price *unit-cents*))
                                                                       (>= (purse-cents (the query-purse) name) (* price *unit-cents*)))))))))))
-                                 ;; the model's prepaid balance, when its author offers one (the
-                                 ;; purse, deploy.lisp): what the visitor's holds, and the packs
+                                 ;; the model's prepaid balance, from which its files are paid
+                                 ;; (the purse, deploy.lisp): what the visitor's holds, and the packs
                                  (when (balance-offered? record)
                                    (htm (:p :style "margin:0 0 .6rem"
-                                            (fmt "Balance ~a.  Add " (money-text (purse-cents (the query-purse) name)))
-                                            (dolist (pack *balance-packs*)
+                                            (fmt "Balance ~a.  Top up " (money-text (purse-cents (the query-purse) name)))
+                                            (dolist (pack (offered-packs))
                                               (htm (:form :method "post" :action (format nil "~a/toll-pay" *url-prefix*) :style "display:inline"
                                                           (:input :type "hidden" :name "deployed" :value name)
                                                           (:input :type "hidden" :name "pack" :value (format nil "~d" pack))

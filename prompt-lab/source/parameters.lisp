@@ -632,13 +632,21 @@ Stripe's lower-case code; the author's own currency once an author has
 one (their Connect account's default), the gate's for now.  The page's
 money is written for it (money-text).")
 
-(defparameter *balance-packs* '(500 1000 2000)
+(defparameter *balance-packs* '(1000 2000 5000 10000)
   "List of integers. The packs a deployed app's prepaid balance is sold
-in, in cents (the purse, deploy.lisp): $5, $10 and $20, each bought in
-one card payment that goes to the author as a toll does, the balance
-then drawn on by the app's tolls with no card -- how a toll under
-Stripe's 50-cent minimum is taken.  A cent of balance is a cent of
-toll: no bonus, since the author is owed real money for it.")
+in, in cents (the purse, deploy.lisp): $10, $20, $50 and $100, each
+bought in one card payment that goes to the author as a toll does.  An
+app's users pay every toll from that balance, never by a card charge of
+its own; a toll the balance does not cover sends the visitor to buy a
+pack first.  Only the packs at or above the gate's least top-up are sold
+(offered-packs), and a deployment whose dearest toll is more than the
+largest pack sold is refused.  A cent of balance is a cent of toll: no
+bonus, since the author is owed real money for it.")
+
+(defparameter *balance-terms-text*
+  "The balance is spent at this app only.  It has no cash value, is not refunded, and does not expire."
+  "String. What a visitor reads beside the packs before buying one: the
+terms of a prepaid balance.  A stack's init may replace it.")
 
 (defparameter *hosting-meter?* t
   "Boolean. Whether a deployment's compile and runs are metered against

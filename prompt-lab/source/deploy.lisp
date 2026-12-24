@@ -107,14 +107,17 @@ the front does not answer."
 front writes the terms itself; this sends the author's choices, the model
 file and ACCEPTED, the texts the author ticked (terms-state), which the
 front logs.  KEEP-FILES? asks the front to keep the deployment's files as
-they are (keep_files) instead of the session's.  Values: the record the
-front kept, or nil and the reason."
+they are (keep_files) instead of the session's.  BALANCE? is no longer
+read: every charging deployment's tolls are paid from a balance.  Values:
+the record the front kept, or nil and the reason."
+  (declare (ignore balance?))
   (multiple-value-bind (answer status)
       (ignore-errors
        (front-post "deploy" (apply #'h "name" name "title" (or title "") "blurb" (or blurb "") "payee" payee
                                "closed" (if closed? t 'yason:false)
                                "pot_percent" (if (realp pot-percent) pot-percent 0)
-                               "balance" (if balance? t 'yason:false)
+                               ;; tolls paid from a prepaid balance, always (balance-offered?)
+                               "balance" t
                                ;; open and charging nothing (the front still wants it open)
                                "free" (if free? t 'yason:false)
                                "kind" (kind-name (session-kind session))
@@ -199,7 +202,7 @@ owner what is owed."
        "fee_percent" (gethash "fee_percent" record)
        ;; what its author adds for the community pot, on top of the fee
        "pot_percent" (or (gethash "pot_percent" record) 0)
-       ;; whether its author offers a prepaid balance for its tolls (the purse)
+       ;; whether its users pay its tolls from a prepaid balance (the purse): every charging one
        "balance" (if (balance-offered? record) t 'yason:false)
        ;; a priced deployment opens to others once the gate takes payment
        "open" (if (or (not (deployment-priced? record)) *deployment-payments?*) t 'yason:false)
@@ -336,8 +339,10 @@ closed when the session was opened closed-source, else open, and a
 deployment already standing as NAME keeps its own terms: a deploy under
 the other terms is refused (terms-change-refusal).  POT-PERCENT
 is the author's slider: points of every payment, on top of the fee, for
-the lab's community pot.  BALANCE? switches on a prepaid balance per
-visitor for the app's tolls (the purse).  With the :stripe provider PAYEE must have a
+the lab's community pot.  BALANCE? is no longer read: the users of every
+deployment that charges pay its tolls from a prepaid balance per visitor
+(the purse), and a deployment with a toll above the largest pack sold is
+refused (pack-refusal).  With the :stripe provider PAYEE must have a
 Stripe account of its own, onboarded through the gate (author-account):
 its id is kept in the record as connect_account.  Deploying again from
 the same session under the same name replaces the copy and the terms.
@@ -391,6 +396,10 @@ names no files keeps what the deployment has."
          (values nil (terms-refusal :deploy)))
         ((not (and symbol (find-class symbol nil)))
          (values nil (format nil "There is nothing to deploy yet: build a ~:[model~;web app~] first." app?)))
+        ;; every toll is paid from a balance bought in packs: none sold, or
+        ;; a toll above the largest, and it could never be paid
+        ((and (not free?) (pack-refusal session))
+         (values nil (pack-refusal session)))
         ((and closed? (not (monetizable? session)))
          (values nil (if app?
                          "A closed-source app hosted here charges its users, and this one charges for nothing yet.  Tell the agent what should cost money -- 'charge $3 for each STEP download', 'a day pass for $5 unlocks the results' -- and deploy when it has written the tollbooths."
@@ -455,8 +464,10 @@ names no files keeps what the deployment has."
                                                              (when account (list "connect_account" account))
                                                              ;; open and charging nothing: hosted free
                                                              (when free? (list "free" t))
-                                                             ;; the author's switch: a prepaid balance for the app's tolls
-                                                             (list "balance" (if balance? t 'yason:false))))))
+                                                             ;; its tolls are paid from a prepaid balance, always
+                                                             ;; (balance-offered?); kept in the record for a
+                                                             ;; runtime that still reads the old switch
+                                                             (list "balance" t)))))
            (ensure-directories-exist directory)
            (write-text-file (model-body session) (merge-pathnames "model.lisp" directory))
            ;; and a copy of the session's uploaded files, which an app reads
@@ -740,24 +751,36 @@ from Stripe; the grant is minted when the gate says the payment settled."
                      (confirming-page req ent (format nil "~a/viewer?deployed=~a" *url-prefix* name) word)))))))))
 
 ;;
-;; THE PURSE: a prepaid balance per app (the sub-dollar option, step 7
-;; of the Monetize build; the mites design of 2026-10-03/04 reconciled
-;; with Connect).  An author switches it on at Monetize (the record's
-;; "balance"); a visitor then buys a pack (*balance-packs*: $5, $10,
-;; $20) in ONE Checkout -- a destination charge to the author like any
-;; toll, booked then, the card cost off the top -- and the app's tolls
-;; draw on the purse with no card and no Stripe, so a toll under
-;; Stripe's 50 c minimum can be taken.  The purse is the visitor's claim
-;; on that app alone (named for it, nothing of the house), held here --
-;; *purses*, persisted in <deployed-root>/purses.json -- and handed over
-;; as the cookie pl-purse-<name> and purse=<id> on the page's address.
-;; A draw is a line of its own in the books (kind draw: no money moves),
-;; for the author's record of what each toll takes.
+;; THE PURSE: a prepaid balance per app per visitor, from which EVERY toll
+;; of a deployed app or model is paid -- never a card charge of its own
+;; (the user's rulings of 2026-12-01: packs of $10, $20, $50 and $100, no
+;; typed amounts; unused balance kept, not refunded, never expiring; the
+;; fee taken at the top-up; one balance per app per visitor).  A visitor
+;; buys a PACK (offered-packs: *balance-packs* from the gate's least
+;; top-up up) in ONE payment -- with the :stripe provider a destination
+;; charge to the author like any toll, booked then, the card cost off the
+;; top and the platform fee taken there; with :test a test payment taken
+;; on the spot -- and the app's tolls draw on the purse with no card.  A
+;; toll the purse does not cover sends the visitor to buy a pack first
+;; (topup-first), and the toll is drawn the moment the pack is credited
+;; (pay-carried-toll!).  The purse is the visitor's claim on that app
+;; alone (named for it, nothing of the house), held here -- *purses*,
+;; persisted in <deployed-root>/purses.json -- and handed over as the
+;; cookie pl-purse-<name> and purse=<id> on the page's address.  A draw is
+;; a line of its own in the books (kind draw: no money moves), for the
+;; author's record of what each toll takes.  A payment credits ONE purse,
+;; once (credit-purse!), by what the books say it paid for where this
+;; runtime keeps them (paid-pack-cents).  A pack refunded or disputed
+;; at Stripe empties the purse it was credited to, once, on the runtime
+;; that keeps the books and the purses both (take-back-refunded-packs!);
+;; a hosted runtime's purses wait for the purse to move to the gate.
 ;;
 
 (defvar *purses* nil
   "Hash table, purse id -> plist (:deployment :cents :made :topped :spent
-:payments); read from the purses file on first use.")
+:payments :emptied); read from the purses file on first use.  :payments
+are the gate's ids of the packs credited, :emptied those of them whose
+refund or dispute emptied the purse.")
 
 (defvar *purses-lock* (bt:make-lock "prompt-lab purses"))
 
@@ -777,7 +800,8 @@ from Stripe; the grant is minted when the gate says the payment settled."
                                        (list :deployment (gethash "deployment" p) :cents (or (gethash "cents" p) 0)
                                              :made (gethash "made" p) :topped (or (gethash "topped" p) 0)
                                              :spent (or (gethash "spent" p) 0)
-                                             :payments (coerce (or (gethash "payments" p) #()) 'list)))))
+                                             :payments (coerce (or (gethash "payments" p) #()) 'list)
+                                             :emptied (coerce (or (gethash "emptied" p) #()) 'list)))))
                            json))
                 table)))))
 
@@ -788,7 +812,8 @@ from Stripe; the grant is minted when the gate says the payment settled."
                    (setf (gethash id table)
                          (h "deployment" (getf p :deployment) "cents" (getf p :cents) "made" (getf p :made)
                             "topped" (getf p :topped) "spent" (getf p :spent)
-                            "payments" (coerce (getf p :payments) 'vector))))
+                            "payments" (coerce (getf p :payments) 'vector)
+                            "emptied" (coerce (getf p :emptied) 'vector))))
                *purses*)
       (write-text-file (with-output-to-string (out) (yason:encode table out)) (purses-file)))))
 
@@ -812,20 +837,29 @@ deployment's cookie."
 
 (defun credit-purse! (id name cents payment)
   "Put CENTS into purse ID of deployment NAME, paid by PAYMENT (the gate's
-id), minting the purse when ID is not one of NAME's; nothing twice for
-the same payment.  Returns the purse's id."
-  (let ((id (if (find-purse id name) id (new-owner-key))))
-    (purses)
-    (bt:with-lock-held (*purses-lock*)
-      (let ((p (or (gethash id *purses*)
-                   (list :deployment name :cents 0 :made (get-universal-time) :topped 0 :spent 0 :payments nil))))
-        (unless (member payment (getf p :payments) :test #'equal)
-          (incf (getf p :cents) cents)
-          (incf (getf p :topped) cents)
-          (push payment (getf p :payments)))
-        (setf (gethash id *purses*) p)))
-    (save-purses!)
-    id))
+id), minting the purse when ID is not one of NAME's.  A payment credits
+ONE purse, once: when a purse holds PAYMENT already -- the way back from
+the payment page opened again, with or without its purse -- nothing is
+credited and that purse is the answer.  Values: the purse's id, and true
+when this call credited it."
+  (purses)
+  (let* ((fresh? nil)
+         (id (bt:with-lock-held (*purses-lock*)
+               (or (loop for held being the hash-keys of *purses* using (hash-value p)
+                         when (member payment (getf p :payments) :test #'equal) return held)
+                   (let* ((id (let ((p (and (stringp id) (gethash id *purses*))))
+                                (if (and p (equal (getf p :deployment) name)) id (new-owner-key))))
+                          (p (or (gethash id *purses*)
+                                 (list :deployment name :cents 0 :made (get-universal-time) :topped 0 :spent 0
+                                       :payments nil :emptied nil))))
+                     (incf (getf p :cents) cents)
+                     (incf (getf p :topped) cents)
+                     (push payment (getf p :payments))
+                     (setf (gethash id *purses*) p
+                           fresh? t)
+                     id)))))
+    (when fresh? (save-purses!))
+    (values id fresh?)))
 
 (defun draw-purse! (id name cents)
   "Take CENTS from purse ID of deployment NAME; true when it held enough."
@@ -840,11 +874,75 @@ the same payment.  Returns the purse's id."
     (when drawn (save-purses!))
     drawn))
 
-(defun balance-offered? (record)
-  "Whether RECORD's author offers a prepaid balance."
-  (and record (truthy? (gethash "balance" record))))
+(defun empty-purse-paid-by! (payment)
+  "A pack paid by PAYMENT (the gate's id) was refunded or disputed: empty
+the purse it was credited to, once.  The purse's id, or nil when no purse
+holds that payment or it was emptied for it already."
+  (when (stringp payment)
+    (purses)
+    (let ((emptied (bt:with-lock-held (*purses-lock*)
+                     (loop for id being the hash-keys of *purses* using (hash-value p)
+                           when (and (member payment (getf p :payments) :test #'equal)
+                                     (not (member payment (getf p :emptied) :test #'equal)))
+                             do (setf (gethash id *purses*)
+                                      (list* :cents 0 :emptied (cons payment (getf p :emptied))
+                                             (alexandria:remove-from-plist p :cents :emptied)))
+                             and return id))))
+      (when emptied (save-purses!))
+      emptied)))
 
-(defun pack? (cents) (and (integerp cents) (member cents *balance-packs*) t))
+(defun take-back-refunded-packs! (lines)
+  "Of LINES, the lines just booked from the gate (monocle:settle-unbooked!),
+each refund or dispute of a pack empties the purse the pack went into
+(empty-purse-paid-by!).  The ids of the purses emptied."
+  (loop for line in lines
+        when (and (hash-table-p line)
+                  (member (gethash "kind" line) '("refund" "dispute") :test #'equal))
+          append (let ((id (empty-purse-paid-by! (gethash "payment" line)))) (and id (list id)))))
+
+(defun balance-offered? (record)
+  "Whether RECORD's users pay its tolls from a prepaid balance: every
+deployment that charges.  There is no switch any more; a record written
+with the author's old switch off reads as on."
+  (and record (not (truthy? (gethash "free" record))) t))
+
+(defun end-user-least-cents ()
+  "The least an app's user tops up a balance by, in cents, as the gate's
+rates say (end_user_topup_least_cents); nil when the gate names none."
+  (let* ((rates (ignore-errors (gate-rates)))
+         (least (and (hash-table-p rates) (gethash "end_user_topup_least_cents" rates))))
+    (and (integerp least) (plusp least) least)))
+
+(defun offered-packs ()
+  "The packs sold here, in cents, the smallest first: *balance-packs* at or
+above the gate's least top-up, every one of them when the gate names none."
+  (let ((least (or (end-user-least-cents) 0)))
+    (sort (remove-if #'(lambda (pack) (< pack least)) (copy-list *balance-packs*)) #'<)))
+
+(defun pack? (cents) (and (integerp cents) (member cents (offered-packs)) t))
+
+(defun covering-packs (cents)
+  "The packs that cover CENTS (what a balance is short of a toll), the
+smallest first."
+  (remove-if #'(lambda (pack) (< pack cents)) (offered-packs)))
+
+(defun toll-cents (toll)
+  "What TOLL costs its payer, in cents."
+  (let ((price (monocle:toll-price toll)))
+    (if (realp price) (* price *unit-cents*) 0)))
+
+(defun pack-refusal (session)
+  "Why what SESSION built cannot take its tolls from a balance, or nil when
+it can: no pack is sold here, or a toll costs more than the largest pack
+(the user's ruling: no typed amounts, so such a toll could never be paid)."
+  (let ((dearest (reduce #'max (mapcar #'toll-cents (or (ignore-errors (built-tolls session)) nil))
+                         :initial-value 0))
+        (packs (offered-packs)))
+    (cond ((not (plusp dearest)) nil)
+          ((null packs) "No top-up can be sold here just now, so no toll could be paid; nothing was deployed.")
+          ((> dearest (reduce #'max packs))
+           (format nil "A toll here costs ~a, and its users pay tolls from a balance topped up by at most ~a at a time: ask the agent to price each toll at ~a or less, and deploy again."
+                   (money-text dearest) (money-text (reduce #'max packs)) (money-text (reduce #'max packs)))))))
 
 (defun pack-toll (record pack)
   "The toll a PACK (cents) of RECORD's balance is bought at: keyed
@@ -853,16 +951,101 @@ the same payment.  Returns the purse's id."
         :label (format nil "~a balance: ~a" (or (gethash "title" record) (gethash "name" record)) (money-text pack))
         (unit-key) (/ pack *unit-cents*)))
 
-(defun hand-purse (req ent name id back)
+(defun hand-purse (req ent name id back &key grant)
   "Hand purse ID of deployment NAME to the visitor -- the cookie for a year,
-purse= on the address -- and send them BACK."
+purse= on the address -- and send them BACK; with GRANT, a deployed
+model's file paid from it, that grant too (grant= and its cookie)."
   (net.aserve:with-http-response (req ent :response net.aserve:*response-found*)
     (setf (net.aserve:reply-header-slot-value req :location)
-          (format nil "~a~apurse=~a" back (if (find #\? back) "&" "?") id))
+          (format nil "~a~apurse=~a~@[&grant=~a~]" back (if (find #\? back) "&" "?") id grant))
     (setf (net.aserve:reply-header-slot-value req :cache-control) "no-store")
     (net.aserve:set-cookie-header req :name (purse-cookie name) :value id :path "/" :http-only t
                                   :expires (+ (get-universal-time) (* 365 86400)))
+    (when grant
+      (net.aserve:set-cookie-header req :name (grant-cookie name) :value grant :path "/" :http-only t
+                                    :expires (+ (get-universal-time) (* 365 86400))))
     (net.aserve:with-http-body (req ent))))
+
+(defun carried-toll (req record app)
+  "The toll a top-up was bought to pay, as REQ names it -- key= for APP's
+booth, format= for deployed model RECORD's file -- or nil."
+  (if app
+      (let ((key (query-value req "key")))
+        (and (stringp key)
+             (find key (the-object app tolls)
+                   :key #'(lambda (toll) (and (listp toll) (string (getf toll :key))))
+                   :test #'string-equal)))
+      (let ((format (query-value req "format")))
+        (and (stringp format) (model-toll record (string-downcase format))))))
+
+(defun carried-fields (toll app)
+  "The query fields that name TOLL to the doors: key=<key> on APP, else
+format=<format> (a deployed model's toll is keyed by its format)."
+  (if app
+      (format nil "key=~(~a~)" (getf toll :key))
+      (format nil "format=~(~a~)" (getf toll :key))))
+
+(defun pay-carried-toll! (req ent record app id back fresh?)
+  "Purse ID of RECORD's deployment was credited: just now when FRESH?, else
+before (the way back from the payment page opened again).  When a fresh
+top-up was bought to pay a toll (carried-toll) that the purse now covers
+and the visitor has not paid yet, draw it and grant it; then hand the
+purse over and send the visitor BACK."
+  (let* ((name (gethash "name" record))
+         (toll (and fresh? (carried-toll req record app)))
+         (unpaid? (and toll (not (and app (the-object app (toll-paid? (getf toll :key)))))))
+         (drawn (and unpaid? (draw-toll! id name toll))))
+    (cond ((and drawn app)
+           (the-object app (grant-toll! (getf toll :key)))
+           (hand-purse req ent name id back))
+          (drawn
+           (hand-purse req ent name id back
+                       :grant (mint-grant! name (string-downcase (symbol-name (getf toll :key)))
+                                           (draw-reference id))))
+          (t (hand-purse req ent name id back)))))
+
+(defun topup-first (req ent record app toll back)
+  "The page for TOLL when the visitor's purse does not cover it: what it
+costs, what the purse holds, and the packs that cover the difference, each
+a button that buys that pack and pays the toll from it at once (carried
+through the payment).  APP is the web app's page, or nil for a deployed
+model's file; BACK the way back to it."
+  (let* ((name (gethash "name" record))
+         (title (or (gethash "title" record) name))
+         (cents (toll-cents toll))
+         (balance (purse-cents (request-purse req name) name))
+         (packs (covering-packs (- cents balance)))
+         (action (if app (door-url name "toll-pay") (format nil "~a/toll-pay" *url-prefix*))))
+    (respond-deployment
+     req ent
+     (with-lhtml-string ()
+       (:html (:head (:meta :charset "utf-8")
+                     (:meta :name "viewport" :content "width=device-width, initial-scale=1")
+                     (:link :rel "icon" :href *deployed-favicon*)
+                     (:title "Top up to pay"))
+              (:body :style "font-family: system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5"
+                     (:h1 :style "font-size: 1.4rem" "Top up to pay")
+                     (:p (esc (format nil "~a costs ~a.  Payments here come from a balance kept for ~a; yours holds ~a."
+                                      (getf toll :label) (money-text cents) title (money-text balance))))
+                     (cond (packs
+                            (htm (:p (esc (format nil "Add to it, and the ~a is paid from it at once:" (money-text cents))))
+                                 (:p (dolist (pack packs)
+                                       (htm (:form :method "post" :action action
+                                                   :style "display:inline-block;margin:0 .5rem .5rem 0"
+                                                   (if app
+                                                       (htm (:input :type "hidden" :name "iid" :value (the-object app instance-id))
+                                                            (:input :type "hidden" :name "key" :value (format nil "~(~a~)" (getf toll :key))))
+                                                       (htm (:input :type "hidden" :name "deployed" :value name)
+                                                            (:input :type "hidden" :name "format" :value (format nil "~(~a~)" (getf toll :key)))))
+                                                   (:input :type "hidden" :name "pack" :value (format nil "~d" pack))
+                                                   (:button :type "submit" :style "font:inherit;cursor:pointer;padding:.4rem .9rem"
+                                                            (esc (format nil "Add ~a" (money-text pack))))))))
+                                 (:p :style "color:#555;font-size:.9rem" (esc *balance-terms-text*))
+                                 (unless (eq *toll-provider* :stripe)
+                                   (htm (:p :style "color:#555;font-size:.9rem" "A test payment: no money moves.")))))
+                           (t (htm (:p "No top-up can be sold here just now.  Try again later."))))
+                     (:p (:a :href back (esc (format nil "Back to ~a" title)))))))
+     :type "text/html; charset=utf-8")))
 
 (defun purse-request (req)
   "What a purse top-up names: values (record back-url app) -- for a web
@@ -885,27 +1068,34 @@ reason.  BACK is where the visitor returns to, on this host."
 (defun purse-topup (req ent)
   "POST <prefix>/toll-pay with pack=<cents> (and iid= or deployed=): buy a
 pack of the app's balance -- a destination charge to the author, like a
-toll, through the gate; with another provider granted on the spot."
+toll, through the gate; with the :test provider a test payment taken on
+the spot.  With key= (an app's toll) or format= (a model's file) the
+pack was bought to pay that toll, which is drawn from it once credited."
   (multiple-value-bind (record back app) (purse-request req)
     (let* ((pack (let ((p (query-value req "pack"))) (and p (ignore-errors (parse-integer p :junk-allowed t)))))
-           (name (and record (gethash "name" record))))
+           (name (and record (gethash "name" record)))
+           (toll (and record (carried-toll req record app))))
       (cond ((null record) (refuse req ent net.aserve:*response-not-found* "~a" back))
-            ((not (balance-offered? record)) (refuse req ent "This app offers no prepaid balance."))
-            ((not (pack? pack)) (refuse req ent "No such pack: the packs are ~{~a~^, ~}." (mapcar #'money-text *balance-packs*)))
+            ((not (balance-offered? record)) (refuse req ent "This app takes no payments."))
+            ((not (pack? pack)) (refuse req ent "No such pack: the packs are ~{~a~^, ~}." (mapcar #'money-text (offered-packs))))
+            ((null *toll-provider*) (refuse req ent net.aserve:*response-service-unavailable* "No payment can be taken here."))
             ((not (eq *toll-provider* :stripe))
              ;; a test payment, booked as one: the pack is credited at once
              (if (monocle:charge-toll! (lab-house) name (pack-toll record pack) :reference (format nil "purse:~a" name))
                  (let ((id (credit-purse! (request-purse req name) name pack
-                                          (format nil "test:purse:~a:~a" name (get-universal-time)))))
+                                          ;; an id of its own, as the gate's are: a payment
+                                          ;; credits one purse, and its refund empties that one
+                                          (format nil "test:purse:~a:~a:~a" name (get-universal-time)
+                                                  (subseq (new-owner-key) 0 8)))))
                    (when app (the-object app (set-slot! :purse-id id)))
-                   (hand-purse req ent name id back))
+                   (pay-carried-toll! req ent record app id back t))
                  (refuse req ent net.aserve:*response-service-unavailable* "No payment can be taken here.")))
             (t
              (let* ((origin (request-origin req))
                     ;; an app's way back is under its own address; a model's at the lab's
-                    (return-url (format nil "~a~a?~a&pack=~a" origin (door-url (and app name) "toll-return")
+                    (return-url (format nil "~a~a?~a&pack=~a~@[&~a~]" origin (door-url (and app name) "toll-return")
                                         (if app (format nil "iid=~a" (query-value req "iid")) (format nil "deployed=~a" name))
-                                        pack)))
+                                        pack (and toll (carried-fields toll app)))))
                (multiple-value-bind (url reason status)
                    (monocle:open-toll :stripe (lab-house) name (pack-toll record pack) (format nil "purse:~a" name)
                                       :return-url return-url :cancel-url (concatenate 'string origin back))
@@ -923,26 +1113,60 @@ gate says the payment settled, and the purse handed over."
            (payment (query-value req "payment"))
            (name (and record (gethash "name" record))))
       (cond ((null record) (refuse req ent net.aserve:*response-not-found* "~a" back))
-            ((not (pack? pack)) (refuse req ent "No such pack."))
+            ;; any pack this lab sells, whatever the gate's least says now:
+            ;; one paid before the least was raised is still credited
+            ((not (and (integerp pack) (member pack *balance-packs*))) (refuse req ent "No such pack."))
             ((not (payment-id? payment)) (refuse req ent "No payment named."))
             (t (multiple-value-bind (paid? word) (monocle:settle-toll! (lab-house) name payment)
-                 (if paid?
-                     (let ((id (credit-purse! (request-purse req name) name pack payment)))
-                       (when app (the-object app (set-slot! :purse-id id)))
-                       (hand-purse req ent name id back))
-                     (confirming-page req ent back word))))))))
+                 (cond ((not paid?) (confirming-page req ent back word))
+                       ;; a payment that was no pack of this deployment's buys no balance
+                       ((eq (paid-pack-cents name payment) :none) (refuse req ent "No such pack."))
+                       (t
+                        (multiple-value-bind (id fresh?)
+                            ;; what the payment was for, by the books; the address's
+                            ;; word only on a runtime that keeps none
+                            (credit-purse! (request-purse req name) name (or (paid-pack-cents name payment) pack) payment)
+                          (when app (the-object app (set-slot! :purse-id id)))
+                          (pay-carried-toll! req ent record app id back fresh?))))))))))
+
+(defun paid-pack-cents (name payment)
+  "What the pack of deployment NAME's balance that PAYMENT (the gate's id)
+paid for cost, in cents, as this lab's books say: the address a visitor
+comes back on names a pack too, and is not believed where the books can
+say.  :none when the books hold PAYMENT and it was no pack of NAME's (a
+toll, another deployment's); nil when they do not hold it (a runtime that
+keeps no books)."
+  (let ((line (find-if #'(lambda (line)
+                           (and (equal (gethash "payment" line) payment) (monocle:payment-line? line)))
+                       (ignore-errors (revenue-lines)))))
+    (when line
+      (let ((gross (gethash (monocle:amount-field (lab-house) "gross") line)))
+        (if (and (equal (gethash "name" line) name)
+                 (string-equal (or (gethash "toll" line) "") "balance")
+                 (realp gross) (plusp gross))
+            (round (* gross *unit-cents*))
+            :none)))))
+
+(defun draw-reference (id)
+  "A reference of its own for one draw on purse ID: two draws in the same
+second are two, each with its own line in the books and its own grant."
+  (format nil "purse:~a:~a:~a" id (get-universal-time) (subseq (new-owner-key) 0 8)))
+
+(defun draw-toll! (id name toll)
+  "Pay TOLL at deployment NAME from purse ID when it holds enough: the draw
+booked (a test line under a provider other than :stripe); ID, or nil."
+  (when (and (find-purse id name) (draw-purse! id name (toll-cents toll)))
+    (ignore-errors
+     (monocle:book-draw! (lab-house) name (monocle:toll-price toll)
+                         :toll (string-downcase (symbol-name (getf toll :key))) :purse id
+                         :test? (not (eq *toll-provider* :stripe))
+                         :reference (draw-reference id)))
+    id))
 
 (defun draw-for-toll! (req name toll)
-  "Pay TOLL at deployment NAME from the visitor's purse when it holds
-enough: the draw booked; the purse's id, or nil."
-  (let* ((id (request-purse req name))
-         (cents (* (monocle:toll-price toll) *unit-cents*)))
-    (when (and (find-purse id name) (draw-purse! id name cents))
-      (ignore-errors
-       (monocle:book-draw! (lab-house) name (monocle:toll-price toll)
-                           :toll (string-downcase (symbol-name (getf toll :key))) :purse id
-                           :reference (format nil "purse:~a:~a" id (get-universal-time))))
-      id)))
+  "Pay TOLL at deployment NAME from the purse REQ names when it holds
+enough (draw-toll!): the purse's id, or nil."
+  (draw-toll! (request-purse req name) name toll))
 
 (defun deployment-admits? (record format owner-key &optional grant)
   "Whether a deployed model's download in FORMAT opens to a visitor holding
@@ -971,35 +1195,25 @@ Nothing of the house on it; a way BACK to the app."
 (defun toll-pay-door (req ent)
   "POST <prefix>/toll-pay: a web app's booth (form: iid, key), a deployed
 model's priced file (deployed, format), or a pack of an app's prepaid
-balance (iid or deployed, pack=<cents>).  A toll the visitor's purse
-covers is drawn from it here; otherwise the payment is opened at the
-gate and the visitor sent to Stripe's page.  With another provider the
-toll is taken here, as the booth's own button does."
+balance (iid or deployed, pack=<cents>).  A toll is paid from the
+visitor's purse; one the purse does not cover sends the visitor to buy a
+pack first (topup-first), never to a card charge for the toll alone."
   (cond ((query-value req "pack") (purse-topup req ent))
         ((query-value req "deployed") (model-toll-pay req ent))
         (t
          (multiple-value-bind (app key toll) (toll-app req)
-           (cond ((null app) (refuse req ent net.aserve:*response-not-found* "~a" key))
-                 ;; from the visitor's purse, when it holds enough
-                 ((draw-for-toll! req (the-object app deployment-name) toll)
-                  (the-object app (grant-toll! key))
-                  (redirect-to req ent (the-object app url)))
-                 ((not (eq *toll-provider* :stripe))
-                  (the-object app (pay-toll! key))
-                  (redirect-to req ent (the-object app url)))
-                 (t
-                  (let* ((name (the-object app deployment-name))
-                         (origin (request-origin req))
-                         (back (format nil "~a~a" origin (the-object app url)))
-                         (return-url (format nil "~a~a?iid=~a&key=~(~a~)"
-                                             origin (deployment-door-url name "toll-return") (the-object app instance-id) key)))
-                    (multiple-value-bind (url reason status)
-                        (monocle:open-toll :stripe (lab-house) name toll (the-object app instance-id)
-                                           :return-url return-url :cancel-url back)
-                      (if url
-                          (redirect-to req ent url)
-                          (payment-not-opened req ent reason status (the-object app url)
-                                              (format nil "Back to ~a" (or (gethash "title" (deployment-record name)) name))))))))))))
+           (let ((record (and app (deployment-record (the-object app deployment-name)))))
+             (cond ((null app) (refuse req ent net.aserve:*response-not-found* "~a" key))
+                   ((null record) (refuse req ent net.aserve:*response-not-found* "There is no such deployment."))
+                   ;; paid already on this visit: nothing to draw
+                   ((the-object app (toll-paid? key)) (redirect-to req ent (the-object app url)))
+                   ;; from the visitor's purse, when it holds enough
+                   ((draw-for-toll! req (the-object app deployment-name) toll)
+                    (the-object app (grant-toll! key))
+                    (redirect-to req ent (the-object app url)))
+                   ((null *toll-provider*)
+                    (refuse req ent net.aserve:*response-service-unavailable* "No payment can be taken here."))
+                   (t (topup-first req ent record app toll (the-object app url)))))))))
 
 (defun toll-return-door (req ent)
   "GET <prefix>/toll-return: the visitor is back from Stripe -- a web app's
@@ -1027,30 +1241,17 @@ every few seconds."
 
 (defun model-toll-pay (req ent)
   "POST <prefix>/toll-pay (deployed, format): a deployed model's priced
-file -- drawn from the visitor's purse when it holds enough, else opened
-at the gate and the visitor sent to Stripe's page; with another provider
-the toll is taken on the spot (a test payment, booked as one) and the
-grant handed over."
+file -- drawn from the visitor's purse when it holds enough and the grant
+handed over, else the visitor sent to buy a pack first (topup-first)."
   (multiple-value-bind (record format toll) (model-toll-request req)
-    (let ((name (and record (gethash "name" record))))
-      (cond ((null record) (refuse req ent net.aserve:*response-not-found* "~a" format))
-            ((let ((purse (draw-for-toll! req name toll)))
-               (and purse (grant-and-go req ent name format (format nil "purse:~a:~a" purse (get-universal-time))))))
-            ((not (eq *toll-provider* :stripe))
-             (if (monocle:charge-toll! (lab-house) name toll :reference (format nil "model:~a:~a" name format))
-                 (grant-and-go req ent name format (format nil "test:~a:~a:~a" name format (get-universal-time)))
-                 (refuse req ent net.aserve:*response-service-unavailable* "No payment can be taken here.")))
-            (t
-             (let* ((origin (request-origin req))
-                    (viewer (format nil "~a~a/viewer?deployed=~a" origin *url-prefix* name))
-                    (return-url (format nil "~a~a/toll-return?deployed=~a&format=~a" origin *url-prefix* name format)))
-               (multiple-value-bind (url reason status)
-                   (monocle:open-toll :stripe (lab-house) name toll (format nil "model:~a:~a" name format)
-                                      :return-url return-url :cancel-url viewer)
-                 (if url
-                     (redirect-to req ent url)
-                     (payment-not-opened req ent reason status viewer
-                                         (format nil "Back to ~a" (or (gethash "title" record) name)))))))))))
+    (if (null record)
+        (refuse req ent net.aserve:*response-not-found* "~a" format)
+        (let* ((name (gethash "name" record))
+               (purse (draw-for-toll! req name toll)))
+          (cond (purse (grant-and-go req ent name format (draw-reference purse)))
+                ((null *toll-provider*)
+                 (refuse req ent net.aserve:*response-service-unavailable* "No payment can be taken here."))
+                (t (topup-first req ent record nil toll (format nil "~a/viewer?deployed=~a" *url-prefix* name))))))))
 
 ;;
 ;; AN APP'S OWN FILES (2026-11-22).  A web app may read the files its session
@@ -2430,10 +2631,13 @@ names: values (app key toll); or nil and the reason."
 
 (defun sweep-toll-payments! ()
   "Book the toll payments the gate has settled for this lab that the books
-lack (a visitor who paid and never came back), and tell the gate.
-Nothing without the :stripe provider."
+lack (a visitor who paid and never came back), and tell the gate; a pack
+refunded or disputed empties its purse (take-back-refunded-packs!).  The
+lines booked.  Nothing without the :stripe provider."
   (when (eq *toll-provider* :stripe)
-    (monocle:settle-unbooked! (lab-house))))
+    (let ((lines (monocle:settle-unbooked! (lab-house))))
+      (ignore-errors (take-back-refunded-packs! lines))
+      lines)))
 
 ;;
 ;; The terms at the gate.  A deployment served in a machine of its own
