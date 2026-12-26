@@ -3193,8 +3193,40 @@ loaded) its page too."
                                 (unless (gwl::ajax-call-allowed? page :set-view! nil)
                                   (error "the deployed model's page refuses a call its own menus make"))
                                 (when (gwl::ajax-call-allowed? page :update-sluice! nil)
-                                  (error "the deployed model's page answers a developer's call"))
-                                t)))
+                                  (error "the deployed model's page answers a developer's call")))
+                              ;; and on a sluice with no such list (an older one):
+                              ;; a page opened then answers the switch no more than
+                              ;; this one did.  The list is the whole Lisp's, so it
+                              ;; is put back whatever happens
+                              (let* ((list-name (find-symbol (string '#:*public-ajax-functions*) :sluice))
+                                     (kept (and list-name (boundp list-name) (symbol-value list-name))))
+                                (unless (consp kept) (error "this image's sluice has no list of the public's calls"))
+                                (unwind-protect
+                                     (progn
+                                       (setf (symbol-value list-name) nil)
+                                       (multiple-value-bind (body status path)
+                                           (http :get (format nil "~a/viewer?deployed=~a" prefix name))
+                                         (let* ((at (search "/sessions/" path))
+                                                (iid (and at (subseq path (+ at 10) (position #\/ path :start (+ at 10)))))
+                                                (page (and iid (first (gethash (uiop:symbol-call :prompt-lab :make-keyword-sensitive iid)
+                                                                               gwl::*instance-hash-table*))))
+                                                (switch (search "Toggle the user-mode? property" body :test #'char-equal))
+                                                (start (and switch (search "args=" body :start2 switch)))
+                                                (end (and start (position-if-not (lambda (c) (or (alphanumericp c) (find c "-_")))
+                                                                                 body :start (+ start 5))))
+                                                (args (and end (subseq body (+ start 5) end))))
+                                           (unless (and (eql status 200) page args (the-object page user-mode?))
+                                             (error "with no list, the deployed model's page did not open on its inputs (~a at ~a)" status path))
+                                           (let ((answer (nth-value 1 (http :get (format nil "/gdlAjax?args=~a" args)))))
+                                             (unless (and (eql answer 403) (the-object page user-mode?))
+                                               (error "with no list, a visitor's request to show more than the inputs was answered ~a~:[ and taken~;~]"
+                                                      answer (the-object page user-mode?))))
+                                           (when (gwl::ajax-call-allowed? page :update-sluice! nil)
+                                             (error "with no list, the deployed model's page answers a developer's call"))
+                                           (unless (gwl::ajax-call-allowed? page :call-onclick-function! nil)
+                                             (error "with no list, the deployed model's page refuses its own panes' calls")))))
+                                  (setf (symbol-value list-name) kept)))
+                              t))
                        (http :post (door "undeploy") :headers headers :json (table "name" name))
                        ;; the session it opened came from this address and joined the
                        ;; funnel's tally: given back, as the smokes after it count both

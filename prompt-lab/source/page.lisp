@@ -1169,18 +1169,26 @@ the model with one panel under it, the inputs or the tree."
 
    ;; the calls the page answers: the sluice's public ones; for a deployed
    ;; model, less the one that turns the inputs-only inspector off, which
-   ;; is its author's to choose, not a visitor's
+   ;; is its author's to choose, not a visitor's.  A sluice with no such
+   ;; list leaves a session's page with what it drew itself, and a
+   ;; deployed model's with its panes' own calls and no more: the model
+   ;; turns and its inputs apply, and no menu's call is answered
    (ajax-callable-functions
     (let ((public (ignore-errors
-                   (symbol-value (find-symbol (string '#:*public-ajax-functions*) :sluice)))))
-      (cond ((not (consp public)) :emitted)
-            ((stringp (the deployed-name))
+                   (symbol-value (find-symbol (string '#:*public-ajax-functions*) :sluice))))
+          (deployed? (stringp (the deployed-name))))
+      (cond ((and (consp public) deployed?)
              (mapcar #'(lambda (entry)
                          (if (and (consp entry) (eq (first entry) :set-slot!))
                              (remove :user-mode? entry)
                              entry))
                      public))
-            (t public))))
+            ((consp public) public)
+            (deployed?
+             (let ((panes (ignore-errors
+                           (symbol-value (find-symbol (string '#:*viewport-ajax-functions*) :gwl)))))
+               (and (consp panes) panes)))
+            (t :emitted))))
 
    (session-id (cdr (assoc "session" (the query-toplevel) :test #'string-equal)))
 
