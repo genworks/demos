@@ -3216,6 +3216,86 @@ loaded) its page too."
                               (unless (= asked 3) (error "the gate was asked ~d times, not 3" asked))
                               t)
                          (setf (fdefinition post-fn) saved))))))
+          ;; the apps' hosts carry what apps use (deploy.lisp): under the
+          ;; prefix an app's host answers an app's addresses and no other
+          (smoke "prompt-lab apps' hosts carry what apps use"
+                 (lambda ()
+                   (let ((origin (symbol-value (lab '#:*app-origin*)))
+                         (config (door "config")))
+                     (labels ((call (fn &rest args) (apply #'uiop:symbol-call :prompt-lab fn args))
+                              (ask (host method path)
+                                ;; PATH as the proxies hand it on for a visitor at HOST:
+                                ;; values the body, the status
+                                (http method path
+                                      :headers (and host (list (cons "X-Cyclops-Forwarded-Host" host)))
+                                      :json (and (eq method :post) (table))))
+                              (hosts (expected names)
+                                (dolist (name names)
+                                  (unless (eq expected (and (call :app-host? name) t))
+                                    (error "~s ~:[is~;is not~] taken for an app's host" name expected))))
+                              (paths (expected deployed? rests)
+                                (dolist (rest rests)
+                                  (unless (eq expected (and (call :apps-use? rest deployed?) t))
+                                    (error "~s~:[~; naming a deployment~] ~:[is~;is not~] taken for an app's address"
+                                           rest deployed? expected)))))
+                       ;; no host of the house's is a name a deployment may take
+                       (let ((stray (set-difference (symbol-value (lab '#:*house-host-labels*))
+                                                    (symbol-value (lab '#:*reserved-deployment-names*))
+                                                    :test #'string=)))
+                         (when stray (error "a deployment may take the name of the house's host ~a" (first stray))))
+                       (paths t nil '("/d/x" "/d/x/toll-pay" "/d/x/files/a.png" "/static/a.css" "/app-static/demo/css/a.css"
+                                      "/sluice-static/tokens.css" "/app" "/app-files" "/app-file" "/toll-pay" "/toll-return"
+                                      "/host-topup" "/host-settle" "/host-return"))
+                       (paths nil nil '("" "/" "/d" "/app/" "/apps" "/application" "/sheet" "/sheet-list" "/viewer" "/mcp"
+                                        "/worker" "/manifest.webmanifest" "/royalty" "/hosting-admin" "/terms/terms"
+                                        "/api/config" "/api/session" "/api/state" "/api/prompt" "/api/model" "/api/deploy"
+                                        "/api/download" "/api/cli/deploy" "/api/hangar/deployments" "/api/toll-pay"
+                                        "/static" "toll-pay"))
+                       (paths t t '("/viewer" "/api/download"))
+                       (paths nil t '("" "/" "/api/config" "/api/session" "/api/deploy"))
+                       (unwind-protect
+                            (progn
+                              ;; one host for every app
+                              (setf (symbol-value (lab '#:*app-origin*)) "https://apps.example.test")
+                              (hosts t '("apps.example.test"))
+                              (hosts nil '("lab.example.test" "example.test" "x.apps.example.test" ""))
+                              ;; a host for each
+                              (setf (symbol-value (lab '#:*app-origin*)) "https://{name}.example.test")
+                              (hosts t '("ci-any.example.test" "preview.example.test" "apps.example.test"
+                                         "pl-0123456789.example.test"))
+                              (hosts nil '("lab.example.test" "www.example.test" "admin.example.test" "example.test"
+                                           ".example.test" "a.b.example.test" "ci-any.example.test.other.test"
+                                           "ci-any.other.test" ""))
+                              ;; through the server, as the proxies name the visitor's host
+                              (dolist (host '("ci-any.example.test" "preview.example.test"))
+                                (dolist (case (list (list :get prefix) (list :get config)
+                                                    (list :post (door "session")) (list :post (door "deploy"))
+                                                    (list :get (format nil "~a/sheet-list?browse=live" prefix))
+                                                    (list :get (format nil "~a/viewer?session=~a" prefix session))))
+                                  (let ((status (nth-value 1 (ask host (first case) (second case)))))
+                                    (unless (eql status 404)
+                                      (error "~a ~a answered ~a on ~a" (first case) (second case) status host))))
+                                ;; and what an app uses reaches its door
+                                (let ((status (nth-value 1 (ask host :get (format nil "~a/static/~a" prefix
+                                                                               (symbol-value (lab '#:*datastar-file*)))))))
+                                  (unless (eql status 200)
+                                    (error "a static file answered ~a on ~a" status host)))
+                                (multiple-value-bind (body status) (ask host :get (format nil "~a/d/ci-no-such-app" prefix))
+                                  (unless (and (eql status 404) (search "Nothing is deployed" body))
+                                    (error "a deployment's address on ~a answered ~a, not the deployments' door" host status))))
+                              ;; the house's own host, a host elsewhere and no forwarded
+                              ;; host: the lab as ever
+                              (dolist (host '("lab.example.test" "ci-any.other.test" nil))
+                                (let ((status (nth-value 1 (ask host :get config))))
+                                  (unless (eql status 200)
+                                    (error "the lab's own door answered ~a on ~a" status host))))
+                              ;; and with no origin of the apps' own, every host is the lab's
+                              (setf (symbol-value (lab '#:*app-origin*)) nil)
+                              (let ((status (nth-value 1 (ask "ci-any.example.test" :get config))))
+                                (unless (eql status 200)
+                                  (error "with apps on the lab's own address its door answered ~a" status)))
+                              t)
+                         (setf (symbol-value (lab '#:*app-origin*)) origin))))))
           ;; a closed deployment's monthly minimum (ruling 49): reckoned from
           ;; the books for the month just ended, the shortfall told to the
           ;; gate (caught here: there is no gate); an open one owes none; the

@@ -1537,6 +1537,8 @@ is behind it -- gated -- and <prefix>/api/unlock is the way in."
   (publish-form-door!)
   ;; and, while the lab is locked, its page instances behind the lock too
   (publish-lock-filter!)
+  ;; the apps' hosts carry what apps use (deploy.lisp, app-host-filter)
+  (publish-app-host-filter!)
   ;; hosting a project on the apps host (hosting.lisp): the worker's doors
   ;; answer only with *hosting-secret*
   (publish-hosting! :host host)

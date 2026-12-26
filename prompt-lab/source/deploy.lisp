@@ -179,6 +179,93 @@ for the lab's own pages (a deployed model's viewer)."
   "Alist, the side doors a deployment's own address carries (deployment-door-url)
 and the functions that answer them.")
 
+;;
+;; The apps' hosts carry what apps use.  Under the lab's prefix an app's
+;; page reaches its deployment's address and side doors (<prefix>/d/<name>/),
+;; a session's preview and the files it shows (<prefix>/app, <prefix>/app-files,
+;; the side doors at the prefix), a deployed model's viewer and downloads
+;; (deployed=), and the static trees; the rest of the prefix -- the sheet,
+;; its listings, the lab's doors -- is the lab's own and answers on the
+;; lab's hosts.  A filter on the web server, as the lock's is (guards.lisp),
+;; sends a request for anything else under the prefix on an app's host to
+;; a door that answers 404.
+;;
+
+(defparameter *house-host-labels* '("lab" "www" "api" "mail" "admin")
+  "List of strings. Under a per-deployment *app-origin*, the first labels of
+the hosts under the apps' domain that are the house's own, never an app's.
+Each is also one of *reserved-deployment-names*, so no deployment takes
+its host.  The reserved names that are NOT here -- the preview's label and
+the apps host -- are hosts where pages that visitors' prompts wrote run,
+and count as apps' hosts.")
+
+(defun app-host? (host)
+  "True when HOST (lower case, no port) is an app's: under a per-deployment
+*app-origin*, any host that fits its pattern with one label for the name,
+but the house's own (*house-host-labels*); under a single one, that host."
+  (and (stringp host) (plusp (length host))
+       (let* ((pattern (app-origin-host "{name}"))
+              (at (and pattern (app-origin-pattern?) (search "{name}" pattern))))
+         (if at
+             (let* ((head (subseq pattern 0 at))
+                    (tail (subseq pattern (+ at 6)))
+                    (end (- (length host) (length tail))))
+               (and (> end (length head))
+                    (string= head host :end2 (length head))
+                    (string= tail host :start2 end)
+                    (let ((label (subseq host (length head) end)))
+                      (and (not (find #\. label))
+                           (not (member label *house-host-labels* :test #'string-equal))))))
+             (equal host pattern)))))
+
+(defun apps-use? (rest deployed?)
+  "True when REST, a request's path after the lab's prefix, is one an app's
+page uses.  DEPLOYED? says the request names a deployment (deployed=), as
+a deployed model's viewer and downloads do."
+  (flet ((starts (s) (and (>= (length rest) (length s)) (string= s rest :end2 (length s)))))
+    (and (or (starts "/d/")
+             (starts "/static/") (starts "/app-static/") (starts "/sluice-static/")
+             (member rest '("/app" "/app-files") :test #'string=)
+             (and (> (length rest) 1) (char= (char rest 0) #\/)
+                  (assoc (subseq rest 1) *deployment-doors* :test #'string=))
+             (and deployed? (member rest '("/viewer" "/api/download") :test #'string=)))
+         t)))
+
+(defun request-names-deployment? (req)
+  "True when REQ's address carries deployed=<name>.  Read from the address
+itself: the filter runs ahead of every door and leaves the request's body
+for the door to read."
+  (let* ((query (net.uri:uri-query (net.aserve:request-uri req)))
+         (value (and (stringp query)
+                     (cdr (assoc "deployed" (net.aserve:form-urlencoded-to-query query) :test #'string-equal)))))
+    (and (stringp value) (plusp (length value)))))
+
+(defun app-host-filter (req)
+  "The web server's filter: a request under the lab's prefix on an app's
+host, for a path apps do not use, goes to lab-elsewhere-door."
+  (ignore-errors
+   (let ((path (net.aserve::request-decoded-uri-path req))
+         (end (length *url-prefix*)))
+     (when (and (app-origin-for nil)
+                (stringp path) (plusp end)
+                (>= (length path) end)
+                (string= *url-prefix* path :end2 end)
+                (or (= (length path) end) (char= (char path end) #\/))
+                (app-host? (request-host req))
+                (not (apps-use? (subseq path end) (request-names-deployment? req))))
+       (setf (net.aserve::request-decoded-uri-path req) "/lab-elsewhere"))))
+  nil)
+
+(defun lab-elsewhere-door (req ent)
+  "What an app's host answers for the lab's own addresses: nothing is there."
+  (respond-deployment req ent "Not found." :response net.aserve:*response-not-found*))
+
+(defun publish-app-host-filter! ()
+  "Put app-host-filter on every server, and the door it sends requests to."
+  (gwl:with-all-servers (server)
+    (net.aserve:publish :path "/lab-elsewhere" :server server :function #'lab-elsewhere-door)
+    (pushnew 'app-host-filter (net.aserve:wserver-filters server))))
+
 (defun deployment-priced? (record) (monocle:record-priced? record))
 
 (defun deployment-state (record &key owner?)
