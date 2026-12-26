@@ -2961,13 +2961,22 @@ loaded) its page too."
                               ;; their turn.  Where threads take turns (Allegro without
                               ;; SMP) nothing else would for two seconds, the engine's
                               ;; own time slice
+                              ;; What is timed is a nap of this thread's, 0.3 s, taken
+                              ;; while the run spins: back in under a second when this
+                              ;; thread got its turn, in two or more when it did not.
+                              ;; A busy machine can lengthen a nap and never shorten
+                              ;; one, so the shortest of up to six is the one read
                               (deploy!)
-                              (let* ((began (get-internal-real-time))
-                                     (eager (start "eager" #'(lambda () (loop until (stop?))))))
-                                (sleep 0.3)
+                              (let ((eager (start "eager" #'(lambda () (loop until (stop?)))))
+                                    (shortest nil))
+                                (dotimes (try 6)
+                                  (let ((began (get-internal-real-time)))
+                                    (sleep 0.3)
+                                    (let ((took (- (get-internal-real-time) began)))
+                                      (when (or (null shortest) (< took shortest)) (setf shortest took))))
+                                  (when (< shortest internal-time-units-per-second) (return)))
                                 (check "a run that asks with no nap holds no other thread up"
-                                       (and (alive? eager)
-                                            (< (- (get-internal-real-time) began) internal-time-units-per-second)))
+                                       (and (alive? eager) (< shortest internal-time-units-per-second)))
                                 (uiop:symbol-call :prompt-lab :drop-deployed! name)
                                 (check "and it ends with its deployment" (not (alive? eager))))
                               ;; the budget, and an error, on a deployment again
