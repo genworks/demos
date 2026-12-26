@@ -746,6 +746,20 @@ gives none."
          (cents (and rates (gethash "closed_minimum_cents" rates))))
     (and (realp cents) cents)))
 
+(defparameter *house-systems* nil
+  "List of strings. The systems of the house's own that a deployment may
+name in its record (\"systems\") as what its one file stands on: an app
+written around a model the house already keeps.  The lab must have each
+loaded, and so must whatever builds or serves the deployment.  Nil: a
+deployment is its one file and names none, as everywhere until a lab's
+init says otherwise.")
+
+(defvar *image-deployment* nil
+  "Plist (:name :stamp) or nil.  Set in a Lisp that was saved as an image
+with one deployment compiled into it (image.lisp, preload-deployment!):
+that deployment's name and its stamp when it was built.  Such a runtime
+knows that one deployment and no other, and compiles nothing.")
+
 (defun lab-house ()
   "This lab as Monocle knows it: where its deployments and books are kept,
 the engine and the Lisp they run on, its unit (*unit*) and what one

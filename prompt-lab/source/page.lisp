@@ -1064,11 +1064,14 @@ while *visitor-edits?* is nil.")
   (refuse req ent net.aserve:*response-forbidden* "~a" *visitor-edits-text*))
 
 (defun model-door (req ent)
-  "POST <prefix>/api/model {session, source}: the visitor's own edit of the
-model file, written, compiled and loaded like the agent's."
+  "POST <prefix>/api/model {session, source, kind?}: the visitor's own edit of the
+model file, written, compiled and loaded like the agent's.  kind: \"app\"
+or \"model\" says what the file is, as the prompt door's does; without
+it the session stays what it was."
   (let* ((json (request-json req))
          (session (requested-session req json))
-         (source (and json (gethash "source" json))))
+         (source (and json (gethash "source" json)))
+         (kind (and json (gethash "kind" json))))
     (cond ((not *visitor-edits?*) (visitor-edits-refusal req ent))
           ((null session) (no-such-session req ent))
           ((not (owner-request? req session json)) (not-yours req ent))
@@ -1078,7 +1081,10 @@ model file, written, compiled and loaded like the agent's."
           ((not (claim! session)) (refuse req ent "Wait for the agent to finish first."))
           (t (multiple-value-bind (blocks error?)
                  ;; the author's own hand, for the authorship record (archive.lisp)
-                 (unwind-protect (let ((*model-writer* :author)) (write-model (touch session) source))
+                 (unwind-protect (let ((*model-writer* :author))
+                                   (cond ((equal kind "app") (set-session-kind! session :app))
+                                         ((equal kind "model") (set-session-kind! session :model)))
+                                   (write-model (touch session) source))
                    (setf (session-busy? session) nil))
                (let ((text (or (cdr (assoc "text" (first blocks) :test #'string=)) "")))
                  (log-event session :reload "Your edit: ~a" text)

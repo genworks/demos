@@ -3865,6 +3865,95 @@ loaded) its page too."
                               t))
                        (http :post (door "undeploy") :headers headers :json (table "name" name))
                        (setf (symbol-value (lab '#:*pot-percent-least*)) nil)))))
+          ;; a deployment built as a saved image (image.lisp).  What is
+          ;; checked here is everything short of saving and starting one:
+          ;; the model door's kind, the record's systems (refused where the
+          ;; lab keeps none), the builder's own allowance, and a Lisp that
+          ;; holds one deployment knowing no other and compiling nothing.
+          (smoke "prompt-lab deployment stands on a house system only where the lab keeps it, and a Lisp built around one deployment knows no other"
+                 (lambda ()
+                   (let* ((name "ci-smoke-image")
+                          (other "ci-smoke-image-other")
+                          (source "(define-object app (prompt-lab:web-app)
+  :input-slots
+  ((title \"Pass\")
+   (tolls (list (list :key :pass :label \"A pass\" :rivets 200))))
+  :computed-slots
+  ((body (with-lhtml-string ()
+           (:div (:h1 \"Pass\") (str (the (toll-button :pass))))))))")
+                          (owners nil)
+                          ;; the smokes before this one have opened the address's
+                          ;; sessions for the day; this one opens two more
+                          (most (symbol-value (lab '#:*max-sessions-per-address*))))
+                     (setf (symbol-value (lab '#:*max-sessions-per-address*)) (+ most 100))
+                     (flet ((call (fn &rest args) (apply #'uiop:symbol-call :prompt-lab fn args))
+                            (open-app ()
+                              ;; a session whose file the model door is told is a web app
+                              (let* ((opened (json-of :post (door "session") :json (table)))
+                                     (id (gethash "session" opened))
+                                     (headers (list (cons "X-Prompt-Lab-Owner" (gethash "owner" opened)))))
+                                (let ((answer (json-of :post (door "model") :headers headers
+                                                       :json (table "session" id "source" source "kind" "app"))))
+                                  (unless (eq (gethash "ok" answer) t)
+                                    (error "the app did not compile through the model door: ~a" (gethash "text" answer))))
+                                (values id headers))))
+                       (unwind-protect
+                            (multiple-value-bind (id headers) (open-app)
+                              (push (cons name headers) owners)
+                              ;; the lab keeps no system: a deployment naming one is refused
+                              (multiple-value-bind (body status)
+                                  (http :post (door "deploy") :headers headers
+                                        :json (table "session" id "name" name "payee" "owner@example.com"
+                                                     "systems" (list "demos-common")))
+                                (unless (and (eql status 400) (search "keeps no system" body))
+                                  (error "a system the lab does not keep was answered ~a: ~a" status body)))
+                              (when (call :deployment-record name)
+                                (error "a refused deployment left a record"))
+                              ;; the lab keeps it: the record names it
+                              (setf (symbol-value (lab '#:*house-systems*)) (list "demos-common"))
+                              (json-of :post (door "deploy") :headers headers
+                                       :json (table "session" id "name" name "payee" "owner@example.com"
+                                                    "systems" (list "demos-common")))
+                              (unless (equal (call :record-systems (call :deployment-record name)) '("demos-common"))
+                                (error "the record does not name the system its file stands on"))
+                              ;; a second deployment, for the first one's Lisp not to know
+                              (multiple-value-bind (id headers) (open-app)
+                                (push (cons other headers) owners)
+                                (json-of :post (door "deploy") :headers headers
+                                         :json (table "session" id "name" other "payee" "owner@example.com")))
+                              (when (call :record-systems (call :deployment-record other))
+                                (error "a deployment that named no system has some in its record"))
+                              ;; a builder that allows no system stops at the record's
+                              (when (ignore-errors (call :preload-deployment! name :house-systems nil) t)
+                                (error "a builder took a system it does not allow"))
+                              (when (symbol-value (lab '#:*image-deployment*))
+                                (error "a build that stopped left its deployment in the Lisp"))
+                              ;; built: this Lisp holds the one deployment
+                              (let ((image (call :preload-deployment! name :house-systems (list "demos-common"))))
+                                (unless (and (equal (getf image :name) name)
+                                             (equal (getf image :stamp) (call :deployment-stamp name)))
+                                  (error "the built deployment is not named with its stamp: ~s" image)))
+                              (unless (call :ensure-deployed name)
+                                (error "the built deployment is not ready to serve"))
+                              (when (call :deployment-record other)
+                                (error "a Lisp built around one deployment knows another's record"))
+                              (unless (equal (mapcar (lambda (record) (gethash "name" record)) (call :deployment-records))
+                                             (list name))
+                                (error "a Lisp built around one deployment lists others"))
+                              (when (call :ensure-deployed other)
+                                (error "a Lisp built around one deployment compiled another"))
+                              (when (ignore-errors (call :preload-deployment! other) t)
+                                (error "a second deployment was built into the same Lisp"))
+                              ;; and it compiles nothing: its copy gone, it has none to give
+                              (call :drop-deployed! name)
+                              (when (call :ensure-deployed name)
+                                (error "a Lisp built around a deployment compiled it again from its source"))
+                              t)
+                         (setf (symbol-value (lab '#:*image-deployment*)) nil
+                               (symbol-value (lab '#:*house-systems*)) nil
+                               (symbol-value (lab '#:*max-sessions-per-address*)) most)
+                         (loop for (deployed . headers) in owners
+                               do (http :post (door "undeploy") :headers headers :json (table "name" deployed))))))))
           (setf (symbol-value (lab '#:*external-agent?*)) nil)
           ;; the community pot (page.lisp): what the lab has heard from a
           ;; gate that keeps one is everyone's to see, and an empty pot

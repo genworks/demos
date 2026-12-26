@@ -52,6 +52,9 @@
              #:book-revenue!
              #:revenue-report
              #:publish-prompt-lab!
+             #:*house-systems*
+             #:preload-deployment!
+             #:serve-deployment
              #:*workspace-root*
              #:*url-prefix*
              #:*password*
