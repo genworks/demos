@@ -3146,6 +3146,143 @@ loaded) its page too."
                          (http :post (door "undeploy") :headers headers :json (table "name" name))
                          (unless (eql 404 (status address))
                            (error "the deployment is still there after it was taken down")))))))
+          ;; every toll is paid from a prepaid balance (the purse, deploy.lisp):
+          ;; packs from the gate's least top-up, a toll the balance does not
+          ;; cover sent to a top-up that pays it, a refunded pack emptying
+          ;; the balance, a toll above the largest pack refused at deploy
+          (smoke "prompt-lab takes every toll from a balance topped up in packs, and only so"
+                 (lambda ()
+                   (let* ((name "ci-smoke-packs")
+                          (opened (json-of :post (door "session") :json (table)))
+                          (tolled (gethash "session" opened))
+                          (headers (list (cons "X-Prompt-Lab-Owner" (gethash "owner" opened))))
+                          (rates (symbol-value (lab '#:*runtime-rates-override*)))
+                          (least (gethash "end_user_topup_least_cents" rates))
+                          (pay (format nil "~a/toll-pay?deployed=~a&format=svg" prefix name)))
+                     (labels ((call (function &rest args) (apply #'uiop:symbol-call :prompt-lab function args))
+                              (model (rivets)
+                                (json-of :post (door "model") :headers headers
+                                         :json (table "session" tolled
+                                                      "source" (format nil "(define-object model (box)
+  :input-slots ((length 30) (width 20) (height 10))
+  :computed-slots
+  ((tolls (list (list :key :svg :label \"SVG drawing\" :rivets ~d)))
+   (file-tolls (list :svg :svg))))" rivets))))
+                              (deploy ()
+                                (http :post (door "deploy") :headers headers
+                                      :json (table "session" tolled "name" name "payee" "owner@example.com"
+                                                   "title" "Packs")))
+                              ;; a POST, not followed: the status and where it sends
+                              (post (path)
+                                (multiple-value-bind (body status response-headers)
+                                    (net.aserve.client:do-http-request
+                                        (format nil "http://127.0.0.1:~a~a" (http-port) path)
+                                      :method :post :redirect nil :timeout 60)
+                                  (values status (cdr (assoc :location response-headers)) body)))
+                              (field (location key)
+                                (let ((at (search (format nil "~a=" key) location)))
+                                  (and at (subseq location (+ at (length key) 1)
+                                                  (position #\& location :start (+ at (length key) 1))))))
+                              (purse (id) (call :purse-cents id name)))
+                       (unwind-protect
+                            (progn
+                              ;; the packs: the ruled four, from the gate's least up
+                              (setf (gethash "end_user_topup_least_cents" rates) 2000)
+                              (unless (equal (call :offered-packs) '(2000 5000 10000))
+                                (error "the packs from a $20 least were ~s" (call :offered-packs)))
+                              (setf (gethash "end_user_topup_least_cents" rates) 1000)
+                              (unless (equal (call :offered-packs) '(1000 2000 5000 10000))
+                                (error "the packs from a $10 least were ~s" (call :offered-packs)))
+                              ;; a toll above the largest pack cannot be paid: refused at deploy
+                              (model 10001)
+                              (multiple-value-bind (body status) (deploy)
+                                (unless (and (not (eql status 200)) (search "$100.00" body))
+                                  (error "a toll of $100.01 was not refused at deploy (~a): ~a" status
+                                         (subseq body 0 (min 200 (length body)))))
+                                (when (call :deployment-record name)
+                                  (error "the refused deploy left a record")))
+                              (model 500)
+                              (unless (eql 200 (nth-value 1 (deploy)))
+                                (error "a $5 toll was not deployed"))
+                              (unless (call :balance-offered? (call :deployment-record name))
+                                (error "a charging deployment does not take its tolls from a balance"))
+                              ;; no balance: no card for the toll, a page that sells a pack
+                              (multiple-value-bind (status location body) (post pay)
+                                (unless (and (eql status 200) (null location)
+                                             (search "Top up to pay" body) (search "Add $10.00" body)
+                                             (search "Add $100.00" body) (not (search "$5.00 --" body)))
+                                  (error "a toll with no balance did not answer the top-up page (~a)" status)))
+                              ;; a pack the lab does not sell
+                              (when (eql 302 (post (format nil "~a&pack=500" pay)))
+                                (error "a $5 pack was sold"))
+                              ;; a $10 pack bought for the toll: credited, the $5 drawn, the file granted
+                              (multiple-value-bind (status location) (post (format nil "~a&pack=1000" pay))
+                                (unless (and (eql status 302) location (field location "purse") (field location "grant"))
+                                  (error "the pack bought for the toll did not hand over a purse and a grant (~a ~a)"
+                                         status location))
+                                (let ((id (field location "purse"))
+                                      (grant (field location "grant")))
+                                  (unless (eql (purse id) 500)
+                                    (error "after a $10 pack and a $5 toll the balance is ~a" (purse id)))
+                                  (unless (eql 200 (nth-value 1 (http :get (format nil "~a?deployed=~a&format=svg&grant=~a"
+                                                                                   (door "download") name grant))))
+                                    (error "the file paid from the balance did not open"))
+                                  ;; the next one is drawn from the balance, with no payment at all
+                                  (multiple-value-bind (status location) (post (format nil "~a&purse=~a" pay id))
+                                    (unless (and (eql status 302) (field location "grant") (eql (purse id) 0))
+                                      (error "the second toll was not drawn from the balance (~a ~a, ~a left)"
+                                             status location (purse id)))
+                                    ;; a grant of its own, though drawn in the same second
+                                    (when (equal (field location "grant") grant)
+                                      (error "two draws were handed one grant"))
+                                    (unless (eql 200 (nth-value 1 (http :get (format nil "~a?deployed=~a&format=svg&grant=~a"
+                                                                                     (door "download") name
+                                                                                     (field location "grant")))))
+                                      (error "the second file paid from the balance did not open")))
+                                  ;; and the third finds it spent
+                                  (unless (search "Top up to pay" (nth-value 2 (post (format nil "~a&purse=~a" pay id))))
+                                    (error "a spent balance did not send to a top-up"))
+                                  ;; a refunded pack empties the balance, once
+                                  (post (format nil "~a&pack=2000&purse=~a" pay id))
+                                  (let* ((record (call :find-purse id name))
+                                         (payment (first (getf record :payments)))
+                                         (line (table "kind" "refund" "payment" payment)))
+                                    (unless (eql (purse id) 1500)
+                                      (error "after a $20 pack for a $5 toll the balance is ~a" (purse id)))
+                                    (unless (equal (call :take-back-refunded-packs! (list line)) (list id))
+                                      (error "a refunded pack did not empty its purse"))
+                                    (unless (eql (purse id) 0)
+                                      (error "after its pack's refund the balance is ~a" (purse id)))
+                                    (when (call :take-back-refunded-packs! (list line))
+                                      (error "a refund emptied the purse twice")))))
+                              ;; the way back from a card payment: a payment credits ONE
+                              ;; purse, once, however often its address is opened and
+                              ;; whether or not it names a purse
+                              (multiple-value-bind (held fresh?) (call :credit-purse! nil name 1000 "ci-pack-payment-1")
+                                (unless (and fresh? (eql (purse held) 1000))
+                                  (error "a paid pack was not credited"))
+                                (multiple-value-bind (again fresh?) (call :credit-purse! nil name 1000 "ci-pack-payment-1")
+                                  (when (or fresh? (not (equal again held)) (not (eql (purse held) 1000)))
+                                    (error "one payment was credited twice, or to a second purse"))))
+                              ;; and what it bought is what the books say it paid for,
+                              ;; not what the address says
+                              (uiop:symbol-call :monocle :book-revenue! (call :lab-house) name 2000
+                                                :toll "balance" :reference "ci-pack-reference" :test? t
+                                                :extra (list "payment" "ci-pack-payment-2"))
+                              (uiop:symbol-call :monocle :book-revenue! (call :lab-house) name 500
+                                                :toll "svg" :reference "ci-toll-reference" :test? t
+                                                :extra (list "payment" "ci-toll-payment"))
+                              (unless (eql (call :paid-pack-cents name "ci-pack-payment-2") 2000)
+                                (error "the books' $20 pack reads as ~s" (call :paid-pack-cents name "ci-pack-payment-2")))
+                              (unless (eq (call :paid-pack-cents name "ci-toll-payment") :none)
+                                (error "a payment for a toll reads as a pack"))
+                              (unless (eq (call :paid-pack-cents "ci-smoke-another" "ci-pack-payment-2") :none)
+                                (error "another deployment's pack reads as this one's"))
+                              (when (call :paid-pack-cents name "ci-payment-not-booked")
+                                (error "a payment the books lack reads as a pack"))
+                              t)
+                         (setf (gethash "end_user_topup_least_cents" rates) least)
+                         (http :post (door "undeploy") :headers headers :json (table "name" name)))))))
           ;; closed source is chosen as a session opens: out of sight, its
           ;; deployment serving no source, at the closed fee
           (smoke "prompt-lab opens a session closed-source: unseen by others, deployed without its source"
@@ -3531,14 +3668,30 @@ loaded) its page too."
                               (unless (eql (gethash "pot_percent" deployment) 20)
                                 (error "the author's share for the community pot was not kept with the deployment")))
                             (let* ((deployed (uiop:symbol-call :prompt-lab :ensure-deployed name))
+                                   (before (length (uiop:symbol-call :prompt-lab :revenue-lines)))
                                    (page (gdl:make-object (uiop:symbol-call :prompt-lab :app-symbol deployed)
                                                           :deployment-name name))
-                                   (before (length (uiop:symbol-call :prompt-lab :revenue-lines)))
                                    ;; the open fee rate on this engine, from the stand-in
                                    ;; rates above (whole rivets on 940: a multiple of 5)
                                    (percent (uiop:symbol-call :prompt-lab :house-fee-percent nil)))
                               (when (gdl:the-object page (toll-paid? :pass)) (error "the toll was paid before it was paid"))
+                              ;; a deployed page takes no toll without a balance
                               (gdl:the-object page (pay-toll! :pass))
+                              (when (gdl:the-object page (toll-paid? :pass)) (error "a toll was paid with no balance to pay it from"))
+                              ;; a $10 pack, a test payment booked as one, and the
+                              ;; 200-rivet pass drawn from it
+                              (let ((purse (progn
+                                             (uiop:symbol-call :monocle :charge-toll! (uiop:symbol-call :prompt-lab :lab-house) name
+                                                               (uiop:symbol-call :prompt-lab :pack-toll
+                                                                                 (uiop:symbol-call :prompt-lab :deployment-record name)
+                                                                                 1000)
+                                                               :reference "purse:ci-smoke-toll")
+                                             (uiop:symbol-call :prompt-lab :credit-purse! nil name 1000 "test:purse:ci-smoke-toll"))))
+                                (gdl:the-object page (set-slot! :purse-id purse))
+                                (gdl:the-object page (pay-toll! :pass))
+                                (unless (eql 800 (uiop:symbol-call :prompt-lab :purse-cents purse name))
+                                  (error "the pass was not drawn from the balance: ~a left of 1000"
+                                         (uiop:symbol-call :prompt-lab :purse-cents purse name))))
                               (unless (gdl:the-object page (toll-paid? :pass)) (error "the toll was not paid after it was"))
                               ;; the card cost comes off the top, then the fee and
                               ;; the pot's 20 points, in rivets
@@ -3557,20 +3710,77 @@ loaded) its page too."
                               (let* ((earned (json-of :get (format nil "~a?name=~a" (door "earnings") name)
                                                       :headers headers))
                                      (quarter (first (gethash "quarters_with_tests" earned)))
-                                     (line (first (last (uiop:symbol-call :prompt-lab :revenue-lines) 2))))
-                                (and (= (length (uiop:symbol-call :prompt-lab :revenue-lines)) (+ 2 before))
-                                     (eql (gethash "gross_rivets" line) 200)
-                                     (eql (gethash "pot_rivets" line) 40)
+                                     ;; the books: the pack's payment, the pass's draw, the 1000-rivet line
+                                     (lines (last (uiop:symbol-call :prompt-lab :revenue-lines) 3))
+                                     (line (first lines))
+                                     (draw (second lines)))
+                                (unless
+                                    (and
+                                     (= (length (uiop:symbol-call :prompt-lab :revenue-lines)) (+ 3 before))
+                                     ;; the money moved at the top-up: the whole pack, its pot share
+                                     (eql (gethash "gross_rivets" line) 1000)
+                                     (eql (gethash "pot_rivets" line) 200)
                                      (eq (gethash "test" line) t)
+                                     ;; the pass is a draw: no money, a test line here
+                                     (equal (gethash "kind" draw) "draw")
+                                     (eql (gethash "draw_rivets" draw) 200)
+                                     (eq (gethash "test" draw) t)
                                      (eql (gethash "payments" quarter) 2)
-                                     ;; the author's take: the 200-rivet pass and the
+                                     ;; the author's take: the 1000-rivet pack and the
                                      ;; 1000-rivet line, each less its fee and pot
                                      (= (gethash "yours_rivets" quarter)
-                                        (+ (- 200 (/ (* 200 percent) 100) 40)
+                                        (+ (- 1000 (/ (* 1000 percent) 100) 200)
                                            (- 940 (/ (* 940 percent) 100) 188)))
                                      (equal (gethash "unit" earned) "rivets")
                                      (zerop (length (gethash "quarters" earned)))
-                                     (null (uiop:symbol-call :prompt-lab :revenue-report))))))
+                                     (null (uiop:symbol-call :prompt-lab :revenue-report)))
+                                  (error "the pack, the draw and the earnings are not in the books as they should be")))
+                              ;; as a visitor meets it, through the doors: the page and
+                              ;; its booth, the top-up page for a toll no balance covers,
+                              ;; and a pack that pays the toll the moment it is credited
+                              (multiple-value-bind (body status path)
+                                  (http :get (format nil "~a/d/~a?d=~a" prefix name name))
+                                (let* ((at (search "/sessions/" path))
+                                       (iid (and at (subseq path (+ at 10) (position #\/ path :start (+ at 10)))))
+                                       (pay (format nil "~a/d/~a/toll-pay?iid=~a&key=pass" prefix name iid))
+                                       ;; the visitor's own page instance, by its address
+                                       (visitor (and iid (first (gethash (uiop:symbol-call :prompt-lab :make-keyword-sensitive iid)
+                                                                         (symbol-value (find-symbol "*INSTANCE-HASH-TABLE*" :gwl))))))
+                                       ;; the recipe places no booth, so the booth is asked of the page
+                                       (booth (and visitor (gdl:the-object visitor (toll-button :pass)))))
+                                  (unless (and (eql status 200) (search "</html>" body :test #'char-equal) visitor)
+                                    (error "the deployed app's page did not open (~a at ~a)" status path))
+                                  (unless (and (search "toll-pay" booth) (search "Balance $0.00" booth)
+                                               (search "Top up" booth) (search "$10.00" booth) (search "$100.00" booth)
+                                               (search "test payment" booth))
+                                    (error "the deployed app's booth does not show the balance and the packs: ~a" booth))
+                                  (flet ((post (address)
+                                           (multiple-value-bind (body status response-headers)
+                                               (net.aserve.client:do-http-request
+                                                   (format nil "http://127.0.0.1:~a~a" (http-port) address)
+                                                 :method :post :redirect nil :timeout 60)
+                                             (values status (cdr (assoc :location response-headers)) body))))
+                                    (multiple-value-bind (status location body) (post pay)
+                                      (unless (and (eql status 200) (null location)
+                                                   (search "Top up to pay" body) (search "Add $10.00" body))
+                                        (error "the booth with no balance did not answer the top-up page (~a)" status)))
+                                    (multiple-value-bind (status location) (post (format nil "~a&pack=1000" pay))
+                                      (let* ((at (and location (search "purse=" location)))
+                                             (purse (and at (subseq location (+ at 6) (position #\& location :start at))))
+                                             (instance (first (gethash (uiop:symbol-call :prompt-lab :make-keyword-sensitive iid)
+                                                                       (symbol-value (find-symbol "*INSTANCE-HASH-TABLE*" :gwl))))))
+                                        (unless (and (eql status 302) purse)
+                                          (error "the pack bought at the booth did not hand over a purse (~a ~a)" status location))
+                                        (unless (eql 800 (uiop:symbol-call :prompt-lab :purse-cents purse name))
+                                          (error "after a $10 pack and the $2 pass the balance is ~a"
+                                                 (uiop:symbol-call :prompt-lab :purse-cents purse name)))
+                                        (unless (and instance (gdl:the-object instance (toll-paid? :pass)))
+                                          (error "the pass was not granted on the visitor's page"))
+                                        ;; paid already: the door draws nothing more
+                                        (post (format nil "~a&purse=~a" pay purse))
+                                        (unless (eql 800 (uiop:symbol-call :prompt-lab :purse-cents purse name))
+                                          (error "a pass already paid was drawn again")))))))
+                              t))
                        (http :post (door "undeploy") :headers headers :json (table "name" name))
                        (setf (symbol-value (lab '#:*pot-percent-least*)) nil)))))
           (setf (symbol-value (lab '#:*external-agent?*)) nil)

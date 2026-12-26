@@ -277,13 +277,17 @@ payment is taken (pay-toll!, or the gate's settled word: deploy.lisp)."
                           (list :until (+ (get-universal-time) (getf toll :seconds))))))
           (the (set-slot! :payments payments))))))
 
-   ;; called by the toll's button through gdlAjax: the price is the
-   ;; toll's own, never the browser's
+   ;; called by the preview's button through gdlAjax: the price is the
+   ;; toll's own, never the browser's.  A preview is granted and never
+   ;; charged; a deployed page's toll is paid only from the visitor's
+   ;; purse (deploy.lisp), never charged here on its own
    (pay-toll!
     (key)
     (let ((toll (the (toll key))))
       (when (and toll (not (the (toll-paid? key))))
-        (when (charge-toll! self toll)
+        (when (if (the deployment-name)
+                  (and (the purse-id) (draw-toll! (the purse-id) (the deployment-name) toll))
+                  (charge-toll! self toll))
           (the (grant-toll! key))))))
 
    ("String of html. The booth for toll KEY: a button that pays it, or a
@@ -298,11 +302,12 @@ line saying it is paid.  Put it in a section, so it redraws when paid."
                            (fmt "Paid: ~a" (getf toll :label))
                            (let ((uses (getf (getf (the payments) key) :uses)))
                              (when uses (fmt " (~d left)" uses))))))
-              ;; paid by card at the gate's door: a form, so the browser
-              ;; goes to Stripe's page and comes back (deploy.lisp,
-              ;; toll-pay-door); the price is said in money, which is
-              ;; what is taken
-              ((and (eq *toll-provider* :stripe) (the deployment-name))
+              ;; a deployed page: a form to the toll door (deploy.lisp,
+              ;; toll-pay-door), which pays the toll from the visitor's
+              ;; balance, or first sells a pack that covers it -- by card
+              ;; on Stripe's page, or as a test payment; the price is said
+              ;; in money, which is what is taken
+              ((and *toll-provider* (the deployment-name))
                (let* ((record (deployment-record (the deployment-name)))
                       (cents (* (monocle:toll-price toll) *unit-cents*))
                       (balance (the purse-cents))
@@ -312,13 +317,14 @@ line saying it is paid.  Put it in a section, so it redraws when paid."
                              (:input :type "hidden" :name "key" :value (format nil "~(~a~)" key))
                              (:button :type "submit"
                                       :class "inline-flex items-center rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700"
-                                      (fmt "~a -- ~a~:[~; (from your balance)~]" (toll-money toll) (getf toll :label) from-balance?)))
-                      ;; the app's prepaid balance, when its author offers one
-                      ;; (the purse, deploy.lisp): what it holds, and the packs
+                                      (fmt "~a -- ~a~:[~; (from your balance)~]~a" (toll-money toll) (getf toll :label) from-balance?
+                                           (toll-mode-note self))))
+                      ;; the app's prepaid balance (the purse, deploy.lisp):
+                      ;; what it holds, and the packs that top it up
                       (when (balance-offered? record)
                         (htm (:span :class "text-sm text-gray-600" :style "margin-left:.5rem"
-                                    (fmt "Balance ~a.  Add " (money-text balance))
-                                    (dolist (pack *balance-packs*)
+                                    (fmt "Balance ~a.  Top up " (money-text balance))
+                                    (dolist (pack (offered-packs))
                                       (htm (:form :method "post" :action (door-url (the deployment-name) "toll-pay") :style "display:inline"
                                                   (:input :type "hidden" :name "iid" :value (the instance-id))
                                                   (:input :type "hidden" :name "pack" :value (format nil "~d" pack))
