@@ -333,7 +333,9 @@ is on disk for it."
             (setf (session-log session)
                   (loop for entry in (gethash "log" json)
                         when (and (listp entry) (= (length entry) 3) (stringp (second entry)))
-                          collect (list (first entry) (intern (string-upcase (second entry)) :keyword) (third entry))))
+                          ;; the keyword the lab's own code names: spelled as
+                          ;; this Lisp's reader spells one (image-case)
+                          collect (list (first entry) (intern (image-case (second entry)) :keyword) (third entry))))
             (setf (session-messages session) (repair-messages (gethash "messages" json))))
           ;; a web app's file compiles only in a package opened to GWL (kinds.lisp)
           ;; and a project session is one again (project.lisp)

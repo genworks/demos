@@ -2774,6 +2774,49 @@ loaded) its page too."
                                         unless ok collect label)))
                      (when failed (error "model size: ~{~a~^; ~}" failed))
                      t)))
+          ;; a session read back from its file, as after a restart, counts
+          ;; what it did before: the kinds in its log are the keywords the
+          ;; lab's code names, on either engine.  The log is set here and
+          ;; not written through log-event, which would add to the tallies
+          (smoke "prompt-lab session read back from its file keeps count of its prompts"
+                 (lambda ()
+                   (let* ((opened (json-of :post (door "session") :json (table)))
+                          (made (gethash "session" opened))
+                          (live (uiop:symbol-call :prompt-lab :find-session made))
+                          (now (get-universal-time)))
+                     (unwind-protect
+                          (progn
+                            (unless live (error "the session did not open"))
+                            (eval `(setf (,(lab '#:session-log) ',live)
+                                         ',(list (list now :prompt "ci one") (list now :prompt "ci two")
+                                                 (list now :returned "ci given back") (list now :prompt "ci three")
+                                                 (list now :stopped "ci stopped"))))
+                            (uiop:symbol-call :prompt-lab :save-session! live)
+                            ;; as a restart leaves it: out of the table, its package gone
+                            (bt:with-lock-held ((symbol-value (lab '#:*sessions-lock*)))
+                              (remhash made (symbol-value (lab '#:*sessions*))))
+                            (let ((package (find-package (uiop:symbol-call :prompt-lab :session-package-name live))))
+                              (when package (delete-package package)))
+                            (let* ((back (uiop:symbol-call :prompt-lab :find-session made))
+                                   (log (and back (uiop:symbol-call :prompt-lab :session-log back))))
+                              (unless (and back (not (eq back live)))
+                                (error "the session was not read back from its file"))
+                              (unless (and (= (count :prompt log :key #'second) 3)
+                                           (= (uiop:symbol-call :prompt-lab :prompts-used back) 2)
+                                           (find :stopped log :key #'second))
+                                (error "read back, the session counts ~d prompts, ~d used~:[, and no stop~;~], of 3, 2 and a stop; its kinds: ~s"
+                                       (count :prompt log :key #'second)
+                                       (uiop:symbol-call :prompt-lab :prompts-used back)
+                                       (find :stopped log :key #'second)
+                                       (mapcar #'second log)))
+                              t))
+                       ;; the session it opened came from this address and joined the
+                       ;; funnel's tally: given back, as the smokes after it count both
+                       (let ((record (gethash (uiop:symbol-call :prompt-lab :address-key "127.0.0.1")
+                                              (symbol-value (lab '#:*address-counts*)))))
+                         (when (and record (plusp (or (getf record :sessions) 0)))
+                           (decf (getf record :sessions))))
+                       (uiop:symbol-call :prompt-lab :funnel-count! "sessions" -1)))))
           ;; an app's work after its reply runs on the lab's threads
           ;; (deploy.lisp BACKGROUND WORK): two at once, metered, ended by
           ;; the deployment's drop within its grace and by the budget, an
