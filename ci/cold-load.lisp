@@ -3532,11 +3532,21 @@ loaded) its page too."
                                 (multiple-value-bind (body status) (ask host :get (format nil "~a/d/ci-no-such-app" prefix))
                                   (unless (and (eql status 404) (search "Nothing is deployed" body))
                                     (error "a deployment's address on ~a answered ~a, not the deployments' door" host status)))
-                                ;; a query nothing can read opens no door of the lab's
+                                ;; a query nothing can read opens no door of the lab's.
+                                ;; Two answers are that refusal.  One is the lab's own
+                                ;; 404.  The other is a 400 from a web server that will
+                                ;; not read such a request line at all: it turns the
+                                ;; request away before it looks at the host or the path,
+                                ;; so nothing of the lab's is asked.  A 400 therefore
+                                ;; counts only where the same query is answered 400 at
+                                ;; the lab's own host on an address nothing publishes
                                 (dolist (query '("%zz" "a=%E0%A4%A" "deployed=%" "deployed=x%2" "deployed=x&a=%"))
                                   (dolist (path (list config (format nil "~a/viewer" prefix)))
                                     (let ((status (raw host (format nil "~a?~a" path query))))
-                                      (unless (eql status 404)
+                                      (unless (or (eql status 404)
+                                                  (and (eql status 400)
+                                                       (eql 400 (raw "lab.example.test"
+                                                                     (format nil "/ci-no-such-address?~a" query)))))
                                         (error "~a?~a answered ~a on ~a" path query status host)))))
                                 ;; and every spelling of the host is that host
                                 (dolist (spelling (list (format nil "~a." host)
@@ -3827,7 +3837,7 @@ loaded) its page too."
                                        (pay (format nil "~a/d/~a/toll-pay?iid=~a&key=pass" prefix name iid))
                                        ;; the visitor's own page instance, by its address
                                        (visitor (and iid (first (gethash (uiop:symbol-call :prompt-lab :make-keyword-sensitive iid)
-                                                                         (symbol-value (find-symbol "*INSTANCE-HASH-TABLE*" :gwl))))))
+                                                                         gwl::*instance-hash-table*))))
                                        ;; the recipe places no booth, so the booth is asked of the page
                                        (booth (and visitor (gdl:the-object visitor (toll-button :pass)))))
                                   (unless (and (eql status 200) (search "</html>" body :test #'char-equal) visitor)
@@ -3850,7 +3860,7 @@ loaded) its page too."
                                       (let* ((at (and location (search "purse=" location)))
                                              (purse (and at (subseq location (+ at 6) (position #\& location :start at))))
                                              (instance (first (gethash (uiop:symbol-call :prompt-lab :make-keyword-sensitive iid)
-                                                                       (symbol-value (find-symbol "*INSTANCE-HASH-TABLE*" :gwl))))))
+                                                                       gwl::*instance-hash-table*))))
                                         (unless (and (eql status 302) purse)
                                           (error "the pack bought at the booth did not hand over a purse (~a ~a)" status location))
                                         (unless (eql 800 (uiop:symbol-call :prompt-lab :purse-cents purse name))
