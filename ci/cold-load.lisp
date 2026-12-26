@@ -3146,6 +3146,63 @@ loaded) its page too."
                          (http :post (door "undeploy") :headers headers :json (table "name" name))
                          (unless (eql 404 (status address))
                            (error "the deployment is still there after it was taken down")))))))
+          ;; a deployed model's inspector holds its inputs alone, and the
+          ;; switch that shows the rest is its author's to set: asked here
+          ;; as a visitor's browser asks, with the request the served page
+          ;; itself wrote for that switch; and a call the public's page
+          ;; does make is still answered
+          (smoke "prompt-lab deployed model's viewer keeps its inspector to the inputs"
+                 (lambda ()
+                   (let* ((name "ci-smoke-inputs")
+                          (opened (json-of :post (door "session") :json (table)))
+                          (made (gethash "session" opened))
+                          (headers (list (cons "X-Prompt-Lab-Owner" (gethash "owner" opened)))))
+                     (unwind-protect
+                          (progn
+                            (json-of :post (door "model") :headers headers
+                                     :json (table "session" made "source" *smoke-model*))
+                            (json-of :post (door "deploy") :headers headers
+                                     :json (table "session" made "name" name))
+                            (multiple-value-bind (body status path)
+                                (http :get (format nil "~a/viewer?deployed=~a" prefix name))
+                              (let* ((at (search "/sessions/" path))
+                                     (iid (and at (subseq path (+ at 10) (position #\/ path :start (+ at 10)))))
+                                     (page (and iid (first (gethash (uiop:symbol-call :prompt-lab :make-keyword-sensitive iid)
+                                                                    gwl::*instance-hash-table*))))
+                                     ;; the switch as the page wrote it, and its request's own text
+                                     (switch (search "Toggle the user-mode? property" body :test #'char-equal))
+                                     (start (and switch (search "args=" body :start2 switch)))
+                                     (end (and start (position-if-not (lambda (c) (or (alphanumericp c) (find c "-_")))
+                                                                      body :start (+ start 5))))
+                                     (args (and end (subseq body (+ start 5) end))))
+                                (unless (and (eql status 200) page)
+                                  (error "the deployed model's page did not open (~a at ~a)" status path))
+                                (unless (the-object page user-mode?)
+                                  (error "the deployed model's page opens on more than its inputs"))
+                                (unless args (error "the page wrote no switch to ask with"))
+                                (let ((answer (nth-value 1 (http :get (format nil "/gdlAjax?args=~a" args)))))
+                                  (unless (and (eql answer 403) (the-object page user-mode?))
+                                    (error "a visitor's request to show more than the inputs was answered ~a~:[ and taken~;~]"
+                                           answer (the-object page user-mode?))))
+                                ;; the page answers what the sluice says the public may
+                                ;; call, on either engine: a call of its View menu is
+                                ;; one, a developer's is not
+                                (unless (listp (the-object page ajax-callable-functions))
+                                  (error "the page's calls are not the sluice's list for the public: ~s"
+                                         (the-object page ajax-callable-functions)))
+                                (unless (gwl::ajax-call-allowed? page :set-view! nil)
+                                  (error "the deployed model's page refuses a call its own menus make"))
+                                (when (gwl::ajax-call-allowed? page :update-sluice! nil)
+                                  (error "the deployed model's page answers a developer's call"))
+                                t)))
+                       (http :post (door "undeploy") :headers headers :json (table "name" name))
+                       ;; the session it opened came from this address and joined the
+                       ;; funnel's tally: given back, as the smokes after it count both
+                       (let ((record (gethash (uiop:symbol-call :prompt-lab :address-key "127.0.0.1")
+                                              (symbol-value (lab '#:*address-counts*)))))
+                         (when (and record (plusp (or (getf record :sessions) 0)))
+                           (decf (getf record :sessions))))
+                       (uiop:symbol-call :prompt-lab :funnel-count! "sessions" -1)))))
           ;; every toll is paid from a prepaid balance (the purse, deploy.lisp):
           ;; packs from the gate's least top-up, a toll the balance does not
           ;; cover sent to a top-up that pays it, a refunded pack emptying

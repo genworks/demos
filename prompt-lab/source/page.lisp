@@ -1171,7 +1171,8 @@ the model with one panel under it, the inputs or the tree."
    ;; model, less the one that turns the inputs-only inspector off, which
    ;; is its author's to choose, not a visitor's
    (ajax-callable-functions
-    (let ((public (ignore-errors (symbol-value (find-symbol "*PUBLIC-AJAX-FUNCTIONS*" :sluice)))))
+    (let ((public (ignore-errors
+                   (symbol-value (find-symbol (string '#:*public-ajax-functions*) :sluice)))))
       (cond ((not (consp public)) :emitted)
             ((stringp (the deployed-name))
              (mapcar #'(lambda (entry)
