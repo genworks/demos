@@ -239,6 +239,77 @@ the body, the status, the final path."
     (loop for (key value) on plist by #'cddr do (setf (gethash key table) value))
     table))
 
+;;; Genworks GDL keeps names in lower case and tells capitals from small
+;;; letters; the free image folds what it reads to capitals.  A symbol or
+;;; package looked up by a string in capitals is found on the one and
+;;; missed on the other, with no warning.  So no source here does that:
+;;; each names a symbol by the symbol ((string '#:name), or keywords to
+;;; uiop:symbol-call), or folds a string as the running Lisp's reader
+;;; would.  What must stay is listed here: the end of a file's name, text
+;;; its line holds, and the reason.
+(defparameter *capital-names-kept*
+  '(("prompt-lab/source/session.lisp" "(format nil \"pl-~a\""
+     "a session's package is named in capitals on every engine; the name is kept and read back, never typed")
+    ("prompt-lab/source/browse.lisp" "(format nil \"pl-replay-~a\"" "a replay's package, likewise")
+    ("prompt-lab/source/deploy.lisp" "(format nil \"pl-deployed-~a\"" "a deployment's package, likewise")
+    ("prompt-lab/source/thumbs.lisp" "(format nil \"pl-thumb-~a\"" "a thumbnail's package, likewise")))
+
+(defun capital-name-in (line)
+  "What in LINE names a symbol or package by a string in capitals, or folds
+a name to capitals to intern it; nil when nothing does."
+  (flet ((capitals-at (start)
+           (let* ((open (position #\Space line :start start :test-not #'char=))
+                  (close (and open (char= (char line open) #\") (position #\" line :start (1+ open))))
+                  (name (and close (subseq line (1+ open) close))))
+             (and name (some #'upper-case-p name) (notany #'lower-case-p name) name))))
+    (or (loop for operator in '("find-symbol" "intern" "find-package" "symbol-call")
+              thereis (loop for start = 0 then (1+ at)
+                            for at = (search operator line :start2 start)
+                            while at
+                            thereis (let ((after (+ at (length operator))))
+                                      (and (plusp at) (find (char line (1- at)) "(:")
+                                           (< after (length line)) (char= (char line after) #\Space)
+                                           (capitals-at after)
+                                           (format nil "~a of ~s" operator (capitals-at after))))))
+        (and (search (format nil "(~a (~a " "intern" "string-upcase") line)
+             "a name folded to capitals, then interned"))))
+
+(defun source-files-under (directory)
+  (append (remove-if-not (lambda (file)
+                           (member (pathname-type file) '("lisp" "gdl" "gendl" "cl" "asd" "sexp") :test #'equal))
+                         (uiop:directory-files directory))
+          (loop for sub in (uiop:subdirectories directory)
+                unless (let ((name (first (last (pathname-directory sub)))))
+                         (and (stringp name) (plusp (length name)) (char= (char name 0) #\.)))
+                  append (source-files-under sub))))
+
+(defun smoke-source-names ()
+  (smoke "sources name no symbol or package by a string in capitals"
+         (lambda ()
+           (let ((files (source-files-under *demos-dir*))
+                 (found nil))
+             (when (< (length files) 50)
+               (error "only ~d source files found under ~a" (length files) *demos-dir*))
+             (dolist (file files)
+               (let ((name (namestring file)))
+                 (handler-case
+                     (with-open-file (in file :external-format :utf-8)
+                       (loop for line = (read-line in nil)
+                             for number from 1
+                             while line
+                             do (let ((what (and (not (eql (find #\Space line :test-not #'char=) #\;))
+                                                 (capital-name-in line))))
+                                  (when (and what
+                                             (notany (lambda (kept)
+                                                       (and (search (first kept) name) (search (second kept) line)))
+                                                     *capital-names-kept*))
+                                    (push (format nil "~a:~d: ~a" (enough-namestring file *demos-dir*) number what)
+                                          found)))))
+                   (error (e) (push (format nil "~a could not be read: ~a" name e) found)))))
+             (when found
+               (error "~d place~:p: ~{~a~^; ~}" (length found) (reverse found)))
+             t))))
+
 (defun smoke-pages (loaded)
   (dolist (entry *smoke-pages*)
     (destructuring-bind (system package function path) entry
@@ -4426,6 +4497,7 @@ loaded) its page too."
     (format t "~&FAILED: ~{~(~a~)~^ ~}~%" (mapcar #'car *failures*)))
   (let ((loaded (remove-if (lambda (s) (assoc s *failures*)) systems)))
     (format t "~&~%Smoke run through what loaded, on port ~a~%" (http-port))
+    (smoke-source-names)
     (smoke-pages loaded)
     (when (member :x3dom-page loaded) (smoke-x3dom-page))
     (when (member :showcase-demos loaded)

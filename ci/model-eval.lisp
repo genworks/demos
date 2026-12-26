@@ -432,7 +432,10 @@ rows come in the order the sessions end."
   (let ((kind (cond ((consp entry) (or (getf entry :kind) (second entry)))
                     ((hash-table-p entry) (gethash "kind" entry))
                     ((and (vectorp entry) (> (length entry) 1)) (aref entry 1)))))
-    (if (stringp kind) (intern (string-upcase kind) :keyword) kind)))
+    ;; spelled as this Lisp's reader spells a keyword
+    (if (stringp kind)
+        (intern (if (string= (symbol-name :a) "a") (string-downcase kind) (string-upcase kind)) :keyword)
+        kind)))
 
 (defun eval-summary (results)
   "RESULTS (a list of plists, or a JSON-lines file eval-run wrote) summed up:

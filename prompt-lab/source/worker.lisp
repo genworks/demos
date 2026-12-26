@@ -71,7 +71,7 @@ it installed."
              (if (and *load-gate?* (not (stream-request? req)))
                  (call-with-model-shared #'(lambda () (call-next-method)))
                  (call-next-method))))
-    (let ((render (find-symbol "%COLLECT-STALE!" :gwl)))
+    (let ((render (find-symbol (string '#:%collect-stale!) :gwl)))
       (when (and render (fboundp render))
         ;; barging: requests in hand wait on this render (gate.lisp)
         (eval `(ccl:advise ,render (call-with-model-shared #'(lambda () (:do-it)) *model-gate* t)

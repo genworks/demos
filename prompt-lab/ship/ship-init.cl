@@ -99,7 +99,7 @@
         (set! "prompt-lab::*thumbnails?*" nil))
       ;; THE LOAD GATE (source/gate.lisp): no request runs while a model file
       ;; loads.  One line to drop once Gendl closes CCL's redefinition race.
-      (when (find-symbol "INSTALL-LOAD-GATE!" :prompt-lab)
+      (when (find-symbol (string '#:install-load-gate!) :prompt-lab)
         (format t "~&[ship ~a] load gate: ~s~%" *ship-name*
                 (funcall (read-from-string "prompt-lab::install-load-gate!"))))
       (funcall (read-from-string "prompt-lab:publish-prompt-lab!"))

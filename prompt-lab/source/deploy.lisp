@@ -876,7 +876,7 @@ free format or one not offered."
   (let ((price (deployment-file-price record format))
         (entry (assoc format (download-formats) :test #'string=)))
     (when (and price entry)
-      (list :key (intern (string-upcase format) :keyword) :label (fourth entry) (unit-key) price :uses 1))))
+      (list :key (intern (image-case format) :keyword) :label (fourth entry) (unit-key) price :uses 1))))
 
 (defun model-toll-request (req)
   "For deployed=<name>&format=<f>: values (record format toll); or nil and
