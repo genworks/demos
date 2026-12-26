@@ -48,20 +48,48 @@
 
 (defun deployment-directory (name) (monocle:deployment-directory (lab-house) name))
 
+(defun image-deployment-name ()
+  "The name of the deployment this Lisp was saved with (*image-deployment*), or nil."
+  (getf *image-deployment* :name))
+
+(defun record-systems (record)
+  "The house systems RECORD says its file stands on, a list of strings."
+  (let ((systems (and record (gethash "systems" record))))
+    (remove-if-not #'stringp (coerce (if (stringp systems) nil systems) 'list))))
+
+(defun systems-refusal (systems)
+  "Why a deployment may not name SYSTEMS as what its file stands on, or
+nil: each must be a string and one of *house-systems*."
+  (let ((systems (cond ((stringp systems) (list nil))
+                       ((or (listp systems) (vectorp systems)) (coerce systems 'list))
+                       (t (list nil)))))
+    (cond ((member-if-not #'stringp systems)
+           "A deployment names the systems it stands on as a list of names.")
+          (t (let ((unknown (find-if-not #'(lambda (system) (member system *house-systems* :test #'string=))
+                                         systems)))
+               (and unknown
+                    (format nil "This lab keeps no system named ~a for a deployment to stand on." unknown)))))))
+
 (defun deployment-record (name)
   "The record of deployment NAME on this engine, a hash table, or nil.  In
 a session that deploys through the private front (*deploy-front*), the
 front's record of this author's deployment NAME."
-  (if *deploy-front*
-      (find name (front-deployments) :key #'(lambda (record) (gethash "name" record)) :test #'equal)
-      (monocle:deployment-record (lab-house) name)))
+  (cond ((image-deployment-name)
+         ;; a saved image knows the one deployment it was built with
+         (and (equal name (image-deployment-name))
+              (monocle:deployment-record (lab-house) name)))
+        (*deploy-front*
+         (find name (front-deployments) :key #'(lambda (record) (gethash "name" record)) :test #'equal))
+        (t (monocle:deployment-record (lab-house) name))))
 
 (defun deployment-records ()
   "Every deployment of this engine, the newest first; through the private
-front, this author's."
-  (if *deploy-front*
-      (front-deployments)
-      (monocle:deployment-records (lab-house))))
+front, this author's; in a saved image, its one."
+  (cond ((image-deployment-name)
+         (let ((record (deployment-record (image-deployment-name))))
+           (and record (list record))))
+        (*deploy-front* (front-deployments))
+        (t (monocle:deployment-records (lab-house)))))
 
 ;;
 ;; A private session at the monetizing rung deploys through the private
@@ -332,7 +360,7 @@ OpenUSD format it does not name stands behind STL's toll (stl-priced-format)."
                  when (and toll (string-equal format name)) return toll)))
     (named (stl-priced-format kind #'named))))
 
-(defun deploy-session! (session &key name title blurb payee pot-percent balance? accepted (files :auto))
+(defun deploy-session! (session &key name title blurb payee pot-percent balance? accepted (files :auto) systems)
   "Deploy what SESSION built as NAME.  Values: the record, or nil and the
 reason.  It must have a monetization story (monetizable?).  Its source is
 closed when the session was opened closed-source, else open, and a
@@ -353,7 +381,10 @@ FILES says what becomes of the deployment's files (the session's uploads,
 which the app reads): :session, exactly the session's files, none
 included; :keep, the deployment's files as they are; :auto (the sheet's
 Deploy), the session's files when it has any, else :keep -- a deploy that
-names no files keeps what the deployment has."
+names no files keeps what the deployment has.  SYSTEMS, a list of names,
+are the house's own systems the file stands on (*house-systems*): kept in
+the record as \"systems\" for whatever builds the deployment elsewhere, and
+refused where the lab keeps no such system (systems-refusal)."
   (bt:with-lock-held (*deploy-lock*)
     (let* (;; the platform fee, read once from the gate's rates and pinned for
            ;; the whole deployment (parameters.lisp); a private lab's front
@@ -400,6 +431,12 @@ names no files keeps what the deployment has."
         ;; a toll above the largest, and it could never be paid
         ((and (not free?) (pack-refusal session))
          (values nil (pack-refusal session)))
+        ;; the house's systems a file stands on: only the ones this lab keeps,
+        ;; and only where the lab writes the record itself
+        ((and systems *deploy-front*)
+         (values nil "A deployment from a private lab stands on its one file."))
+        ((and systems (systems-refusal systems))
+         (values nil (systems-refusal systems)))
         ((and closed? (not (monetizable? session)))
          (values nil (if app?
                          "A closed-source app hosted here charges its users, and this one charges for nothing yet.  Tell the agent what should cost money -- 'charge $3 for each STEP download', 'a day pass for $5 unlocks the results' -- and deploy when it has written the tollbooths."
@@ -464,6 +501,8 @@ names no files keeps what the deployment has."
                                                              (when account (list "connect_account" account))
                                                              ;; open and charging nothing: hosted free
                                                              (when free? (list "free" t))
+                                                             ;; the house's systems its file stands on
+                                                             (when systems (list "systems" (coerce systems 'list)))
                                                              ;; its tolls are paid from a prepaid balance, always
                                                              ;; (balance-offered?); kept in the record for a
                                                              ;; runtime that still reads the old switch
@@ -565,7 +604,8 @@ none or its file no longer compiles."
   (or (bt:with-lock-held (*deployed-lock*) (gethash name *deployed*))
       (bt:with-lock-held (*deployed-build-lock*)
         (or (bt:with-lock-held (*deployed-lock*) (gethash name *deployed*))
-            (let* ((record (and *deployments?* (deployment-record name)))
+            (let* (;; a saved image compiles nothing: it serves what it was built with
+                   (record (and *deployments?* (not (image-deployment-name)) (deployment-record name)))
                    (file (and record (merge-pathnames "model.lisp" (deployment-directory name))))
                    (source (and file (probe-file file)
                                 (uiop:read-file-string file :external-format :utf-8))))
@@ -1795,8 +1835,10 @@ runtime.  Test payments are left out unless TESTS?."
 
 (defun deploy-door (req ent)
   "POST <prefix>/api/deploy {session, name, payee, title?, blurb?,
-pot_percent?, turnstile?, accept_terms?}: the session's owner deploys what it built, once it charges
-for something (monetizable?); answers the deployment.  Where the lab asks
+pot_percent?, turnstile?, accept_terms?, systems?}: the session's owner deploys what it built, once it charges
+for something (monetizable?); answers the deployment.  systems: the
+house's own systems its file stands on, where the lab keeps any
+(*house-systems*).  Where the lab asks
 its texts to be accepted (guards.lisp), accept_terms: true accepts them.  Its source is
 closed when the session was opened closed-source.  Where a human check
 stands it wants its token."
@@ -1816,6 +1858,7 @@ stands it wants its token."
                                         :payee (gethash "payee" json)
                                         :pot-percent (gethash "pot_percent" json)
                                         :balance? (eq (gethash "balance" json) t)
+                                        :systems (gethash "systems" json)
                                         :accepted (eq (gethash "accept_terms" json) t))
                      (if record
                          (progn

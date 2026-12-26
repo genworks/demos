@@ -41,11 +41,14 @@ API resizes anything over 1568).")
   (or *raster-loaded?*
       (setf *raster-loaded?*
             (and (or (find-package :zpng)
-                     (ignore-errors
-                      (when (find-package :ql)
-                        (uiop:symbol-call :ql :register-local-projects))
-                      (uiop:symbol-call :asdf :load-system :zpng)
-                      (find-package :zpng)))
+                     ;; a saved image (image.lisp) loads nothing once it runs:
+                     ;; it has the writer it was built with, or none
+                     (and (not *image-deployment*)
+                          (ignore-errors
+                           (when (find-package :ql)
+                             (uiop:symbol-call :ql :register-local-projects))
+                           (uiop:symbol-call :asdf :load-system :zpng)
+                           (find-package :zpng))))
                  (find-package :flexi-streams)
                  (find-package :cl-base64)
                  t))))
