@@ -31,6 +31,28 @@
 ;;;;
 
 ;;
+;; What the sheet needs of gwl before any of it loads: sheet-reply!, which
+;; answers an action to the one request that sent it.  Some of what the
+;; sheet says is for that browser alone (reply!, below), and a gwl
+;; without it can only send to every stream open on the page.  The sheet
+;; does not load on one.
+;;
+
+(defun gwl-reply-function (&optional (name (string '#:sheet-reply!)))
+  "gwl's function called NAME (sheet-reply! unless another is given), when
+this gwl has it and it is defined; else nil."
+  (let ((symbol (find-symbol name :gwl)))
+    (and symbol (fboundp symbol) symbol)))
+
+(defun check-gwl-reply! (&optional (reply (gwl-reply-function)))
+  "REPLY, gwl's function that answers one request alone; an error saying
+what gwl lacks when there is none."
+  (or reply
+      (error "The Prompt Lab's sheet needs a gwl that has sheet-reply! (Gendl of 2026-11-28 or later), which answers a page's action to the one request that sent it.  This gwl has no such function and could only send that answer to every stream open on the page, so the sheet is not loaded.")))
+
+(check-gwl-reply!)
+
+;;
 ;; Which sheets show which session.
 ;;
 
@@ -186,13 +208,10 @@ if(l.session!==~a){l={session:~a,log:[]}}try{localStorage.setItem('prompt-lab-la
           (js-string-literal session-id)))
 
 (defun reply! (sheet &rest events)
-  "EVENTS to the browser whose action is being answered, alone (gwl's
-sheet-reply!, where the image has it); on an older gwl, to the page's
-streams, as before."
-  (let ((reply (find-symbol (string '#:sheet-reply!) :gwl)))
-    (if (and reply (fboundp reply))
-        (apply reply sheet events)
-        (apply #'sheet-send! sheet events))))
+  "EVENTS to the browser whose action is being answered, alone: gwl's
+sheet-reply!, and nothing else.  What is meant for every stream of the
+page goes through sheet-send!."
+  (apply (check-gwl-reply!) sheet events))
 
 (defun unfilled (id &optional (html ""))
   "A part of the page its owner's browser fills (owner-view): HTML as a

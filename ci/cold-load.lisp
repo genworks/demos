@@ -4196,6 +4196,26 @@ loaded) its page too."
           ;; holds the page's stream open, the other posts the action.  The
           ;; stream is read up to a mark sent to it afterwards, so whatever
           ;; it was sent before the mark has been read by then
+          ;; and the sheet loads only where gwl can do that: its check, run
+          ;; as the sheet's file runs it, passes here; handed a gwl function
+          ;; that is not there, it signals in words that name the one it needs
+          (when sheet?
+            (smoke "prompt-lab sheet loads only on a gwl that answers one request alone"
+                   (lambda ()
+                     (let ((check (lab '#:check-gwl-reply!))
+                           (lookup (lab '#:gwl-reply-function)))
+                       (unless (and (fboundp check) (fboundp lookup))
+                         (error "the sheet has no check of gwl at load"))
+                       (let ((found (funcall check)))
+                         (unless (and found (fboundp found))
+                           (error "the check passed without gwl's function: ~s" found)))
+                       (when (funcall lookup "ci-no-such-reply!")
+                         (error "the lookup found a function that is not there"))
+                       (let ((said (handler-case (progn (funcall check (funcall lookup "ci-no-such-reply!")) nil)
+                                     (error (e) (princ-to-string e)))))
+                         (unless (and said (search "sheet-reply!" said) (search "not loaded" said))
+                           (error "without gwl's function the check ~:[passed~;said only: ~:*~a~]" said)))
+                       t))))
           (when sheet?
             (smoke "prompt-lab sheet answers an action to the request that asked"
                    (lambda ()
