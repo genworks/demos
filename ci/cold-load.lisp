@@ -3533,6 +3533,38 @@ loaded) its page too."
           (smoke "prompt-lab viewer draws the model"
                  (lambda ()
                    (page-ok? (format nil "~a/viewer?session=~a&owner=~a" prefix session owner))))
+          (smoke "prompt-lab viewer shows a private session to its owner's key alone"
+                 (lambda ()
+                   (let* ((held (uiop:symbol-call :prompt-lab :find-session session))
+                          (private? (lab '#:session-private?))
+                          (was (funcall private? held)))
+                     (flet ((shown? (&rest query)
+                              (and (the-object (make-object (lab '#:viewer) :query-toplevel query)
+                                               (evaluate :session))
+                                   t))
+                            (private! (value) (eval `(setf (,private? ,held) ,value))))
+                       (unwind-protect
+                            (progn
+                              (private! nil)
+                              (unless (shown? (cons "session" session))
+                                (error "an open session is not shown to a watcher"))
+                              (private! t)
+                              (unless (shown? (cons "session" session) (cons "owner" owner))
+                                (error "a private session is not shown to its owner's key"))
+                              (loop for (said . query)
+                                      in (list (list "no key" (cons "session" session))
+                                               (list "another key" (cons "session" session) (cons "owner" "not-its-key"))
+                                               (list "no key and a deployment's name"
+                                                     (cons "session" session) (cons "deployed" "ci-none"))
+                                               (list "another key and a deployment's name"
+                                                     (cons "session" session) (cons "owner" "not-its-key")
+                                                     (cons "deployed" "ci-none"))
+                                               (list "a deployment's name first"
+                                                     (cons "deployed" "ci-none") (cons "session" session)))
+                                    do (when (apply #'shown? query)
+                                         (error "a private session is shown to ~a" said)))
+                              t)
+                         (private! was))))))
           (smoke "prompt-lab viewer wears a skin, and the phone's sheet when asked"
                  (lambda ()
                    (let* ((skin (getf (first (uiop:symbol-call :prompt-lab :skins)) :name))

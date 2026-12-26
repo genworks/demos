@@ -1202,12 +1202,15 @@ the model with one panel under it, the inputs or the tree."
    (tiles (when (and (stringp (the deployed-name)) (the session))
             (list (list :object (the deployed-tile) :place :left :tab "About"))))
 
-   ;; a private session shows only to its owner's key
+   ;; a private session shows only to its owner's key, and so does a
+   ;; replay of one; a deployed model is shown to anyone, and is what the
+   ;; viewer shows only when it is asked for nothing else
    (session (let* ((id (the session-id)) (replay (the replay-id)) (deployed (the deployed-name))
+                   (deployed? (and (stringp deployed) (not (stringp id)) (not (stringp replay))))
                    (session (cond ((stringp id) (find-session id))
                                   ((stringp replay) (find-replay replay))
-                                  ((stringp deployed) (deployed-for-viewer deployed)))))
-              (and session (or (stringp deployed) (visible-to? session (the owner-key))) session)))
+                                  (deployed? (deployed-for-viewer deployed)))))
+              (and session (or deployed? (visible-to? session (the owner-key))) session)))
 
    ;; only the owner's draws are metered -- a watcher's cost the owner nothing
    (owner-viewing? (let ((session (the session)))
