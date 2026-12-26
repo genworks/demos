@@ -55,11 +55,20 @@
 
 (defun safe-project-path-p (path)
   "A path inside a project a file may have: relative, no .., printable,
-not too long."
+not too long, and one that names the same one file on every engine and
+is listed back by the name it was written under.  So no * (a wild
+pathname on one engine; on another a file whose directory can then no
+longer be listed), no : or ; (one engine lists such a name back with a
+backslash before it, which is not a path here, so the file could be
+written and not read again), and no empty part, no part that is . alone
+and no closing slash (each a second spelling of another path, or a
+directory)."
   (and (stringp path) (< 0 (length path) 300)
        (char/= (char path 0) #\/)
        (not (search ".." path))
-       (every #'(lambda (c) (and (graphic-char-p c) (char/= c #\\))) path)))
+       (every #'(lambda (c) (and (graphic-char-p c) (not (find c "\\*:;")))) path)
+       (every #'(lambda (part) (and (string/= part "") (string/= part ".")))
+              (uiop:split-string path :separator "/"))))
 
 (defun project-file (root path)
   (merge-pathnames (uiop:parse-unix-namestring path) root))

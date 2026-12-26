@@ -2895,6 +2895,51 @@ loaded) its page too."
                          (when (and record (plusp (or (getf record :sessions) 0)))
                            (decf (getf record :sessions))))
                        (uiop:symbol-call :prompt-lab :funnel-count! "sessions" -1)))))
+          ;; a project file's path names one file, the same on either
+          ;; engine, and a file the project lists is read back by the name
+          ;; it is listed under.  The paths refused are the ones for which
+          ;; one engine or the other does not hold to that (project.lisp,
+          ;; safe-project-path-p); the odd ones kept are plain names on both
+          (smoke "prompt-lab project keeps to paths that name one file on either engine"
+                 (lambda ()
+                   (let* ((opened (json-of :post (door "session") :json (table)))
+                          (made (gethash "session" opened))
+                          (live (uiop:symbol-call :prompt-lab :find-session made))
+                          (refused '("a*.lisp" "src/*.lisp" "x.*" "**/x.lisp" "c:x.lisp" "a;b.lisp" "x.lisp;1"
+                                     "a//c.lisp" "a/./b.lisp" "./d.lisp" "." "dir/"))
+                          (kept '("plain.lisp" "src/deep/a.lisp" "a?.lisp" "a[bc].lisp" "~/t.lisp" "a b.lisp"
+                                  ".hidden" "a.b.c")))
+                     (unwind-protect
+                          (progn
+                            (unless live (error "the session did not open"))
+                            ;; a project session: its record, and its kind
+                            (uiop:symbol-call :prompt-lab :write-project-text
+                                              (uiop:symbol-call :prompt-lab :project-record-file live)
+                                              "{\"path\":\"ci/project\"}")
+                            (uiop:symbol-call :prompt-lab :set-session-kind! live :project)
+                            (dolist (path refused)
+                              (let ((why (uiop:symbol-call :prompt-lab :write-project-file! live path "ci")))
+                                (unless (and (stringp why) (search "Not a path" why))
+                                  (error "~s was not refused as a path; the answer was ~s" path why))))
+                            (let ((left (uiop:symbol-call :prompt-lab :project-files live)))
+                              (when left (error "the refused paths left ~s" (mapcar #'car left))))
+                            (dolist (path kept)
+                              (let ((why (uiop:symbol-call :prompt-lab :write-project-file! live path
+                                                           (format nil "ci ~a" path))))
+                                (when why (error "~s was refused: ~a" path why))))
+                            (let ((listed (mapcar #'car (uiop:symbol-call :prompt-lab :project-files live))))
+                              (unless (equal listed (sort (copy-list kept) #'string<))
+                                (error "the project lists ~s, of ~s written" listed kept))
+                              (dolist (path listed t)
+                                (unless (equal (uiop:symbol-call :prompt-lab :project-file-text live path)
+                                               (format nil "ci ~a" path))
+                                  (error "~s is listed and does not read back by that name" path)))))
+                       ;; the session it opened is given back, as above
+                       (let ((record (gethash (uiop:symbol-call :prompt-lab :address-key "127.0.0.1")
+                                              (symbol-value (lab '#:*address-counts*)))))
+                         (when (and record (plusp (or (getf record :sessions) 0)))
+                           (decf (getf record :sessions))))
+                       (uiop:symbol-call :prompt-lab :funnel-count! "sessions" -1)))))
           ;; an app's work after its reply runs on the lab's threads
           ;; (deploy.lisp BACKGROUND WORK): two at once, metered, ended by
           ;; the deployment's drop within its grace and by the budget, an
