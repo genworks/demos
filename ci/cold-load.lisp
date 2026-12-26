@@ -4191,6 +4191,61 @@ loaded) its page too."
           (setf (symbol-value (lab '#:*pot*)) nil
                 (symbol-value (lab '#:*pot-asked*)) 0
                 (symbol-value (lab '#:*turnstile-site-key*)) nil)
+          ;; what an action says to the browser that asked goes in that
+          ;; request's own answer.  Two connections to one page here: one
+          ;; holds the page's stream open, the other posts the action.  The
+          ;; stream is read up to a mark sent to it afterwards, so whatever
+          ;; it was sent before the mark has been read by then
+          (when sheet?
+            (smoke "prompt-lab sheet answers an action to the request that asked"
+                   (lambda ()
+                     (multiple-value-bind (body status path) (http :get (format nil "~a?session=~a" prefix session))
+                       (declare (ignore body))
+                       (let* ((at (search "/sessions/" path))
+                              (iid (and (eql status 200) at
+                                        (subseq path (+ at 10) (position #\/ path :start (+ at 10)))))
+                              (page (and iid (first (gethash (uiop:symbol-call :prompt-lab :make-keyword-sensitive iid)
+                                                             gwl::*instance-hash-table*))))
+                              (listener (and page
+                                             (net.aserve.client:make-http-client-request
+                                              (format nil "http://127.0.0.1:~a/gdlStream?iid=~a" (http-port) iid)
+                                              :method :get :protocol :http/1.0 :accept "text/event-stream"
+                                              :keep-alive nil :timeout 120)))
+                              (heard (make-array 0 :element-type 'character :adjustable t :fill-pointer 0))
+                              (reply "plOwnerFill(JSON.parse")
+                              (mark "ciStreamMark"))
+                         (unless listener (error "the sheet did not open (~a at ~a)" status path))
+                         (unwind-protect
+                              (progn
+                                ;; the page counts the stream as soon as it is asked
+                                ;; for; its first bytes may wait for something to say
+                                (loop repeat 100
+                                      until (uiop:symbol-call :gwl :sheet-streaming-p page)
+                                      do (sleep 0.1))
+                                (unless (uiop:symbol-call :gwl :sheet-streaming-p page)
+                                  (error "the page's stream did not open"))
+                                (multiple-value-bind (answer status)
+                                    (http :post (format nil "/gdlAction?iid=~a&fn=owner-view" iid)
+                                          :json (table "owner" owner))
+                                  (uiop:symbol-call :gwl :sheet-send! page
+                                                    (uiop:symbol-call :gwl :datastar-script-event (format nil "~a()" mark)))
+                                  (net.aserve.client:read-client-response-headers listener)
+                                  (unless (eql 200 (net.aserve.client:client-request-response-code listener))
+                                    (error "the page's stream answered ~a"
+                                           (net.aserve.client:client-request-response-code listener)))
+                                  (loop with stream = (net.aserve.client:client-request-socket listener)
+                                        with deadline = (+ (get-universal-time) 90)
+                                        until (search mark heard)
+                                        do (let ((byte (read-byte stream nil nil)))
+                                             (when (or (null byte) (> (get-universal-time) deadline))
+                                               (error "the page's stream ended or went quiet before its mark"))
+                                             (vector-push-extend (code-char byte) heard)))
+                                  (when (search reply heard)
+                                    (error "the page's stream carried what an action said to one request (the action itself answered ~a)" status))
+                                  (unless (and (eql status 200) (search reply answer))
+                                    (error "the action's own answer was ~a without its reply" status))
+                                  t))
+                           (ignore-errors (net.aserve.client:client-request-close listener))))))))
           (smoke "prompt-lab viewer draws the model"
                  (lambda ()
                    (page-ok? (format nil "~a/viewer?session=~a&owner=~a" prefix session owner))))

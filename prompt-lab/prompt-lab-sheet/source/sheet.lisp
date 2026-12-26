@@ -189,7 +189,7 @@ if(l.session!==~a){l={session:~a,log:[]}}try{localStorage.setItem('prompt-lab-la
   "EVENTS to the browser whose action is being answered, alone (gwl's
 sheet-reply!, where the image has it); on an older gwl, to the page's
 streams, as before."
-  (let ((reply (find-symbol "SHEET-REPLY!" :gwl)))
+  (let ((reply (find-symbol (string '#:sheet-reply!) :gwl)))
     (if (and reply (fboundp reply))
         (apply reply sheet events)
         (apply #'sheet-send! sheet events))))
