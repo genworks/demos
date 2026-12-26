@@ -447,14 +447,30 @@ or the empty string."
   (let ((origin (app-origin-for name)))
     (if origin (string-right-trim "/" origin) "")))
 
+(defun plain-host-name (value)
+  "VALUE, what a Host header or a forwarded one says, as one host's name:
+the first entry of a list that names any, in lower case, without its port
+and without a trailing dot -- so that every spelling of a host is taken
+for that host.  The empty string when VALUE names none."
+  (flet ((plain (entry)
+           (let ((entry (string-trim '(#\Space #\Tab) entry)))
+             (string-downcase (string-right-trim "." (subseq entry 0 (position #\: entry)))))))
+    (loop with start = 0
+          for comma = (position #\, value :start start)
+          for name = (plain (subseq value start comma))
+          when (plusp (length name)) return name
+          while comma
+          do (setq start (1+ comma))
+          finally (return ""))))
+
 (defun request-host (req)
   "The host the visitor's browser asked for, as the proxies forwarded it,
-in lower case and without its port."
-  (flet ((header (value) (and (stringp value) (plusp (length value)) value)))
-    (let ((host (or (header (net.aserve:header-slot-value req :x-cyclops-forwarded-host))
-                    (header (net.aserve:header-slot-value req :host))
-                    "")))
-      (string-downcase (subseq host 0 (or (position #\: host) (length host)))))))
+else as the request itself names it: one host's name (plain-host-name)."
+  (flet ((named (header)
+           (let ((value (net.aserve:header-slot-value req header)))
+             (if (stringp value) (plain-host-name value) ""))))
+    (let ((forwarded (named :x-cyclops-forwarded-host)))
+      (if (plusp (length forwarded)) forwarded (named :host)))))
 
 (defun on-app-origin? (req &optional name)
   "True when REQ may be answered with a web app -- deployment NAME's, or
