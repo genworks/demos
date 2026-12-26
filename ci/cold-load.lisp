@@ -187,18 +187,25 @@ thing this check should report instead."
 
 (defvar *smoke-failures* nil "((what message) ...) in run order.")
 
+(defvar *smokes-passed* 0
+  "How many smokes passed, counted as each one ends.  The run's last line
+reads this and *smoke-failures*, not the lines printed above it: the
+server's access log shares that output and can land inside one.")
+
 (defun smoke (what thunk)
   "Run THUNK, which returns true or signals; record WHAT as a failure on
-nil or any error, and print a line either way."
+nil or any error, count it as passed otherwise, and print a line either
+way."
   (let ((start (get-internal-real-time))
         (problem nil))
     (handler-case (unless (funcall thunk) (setq problem "check failed"))
       (error (e) (setq problem (format nil "~a: ~a" (type-of e) e))))
     (format t "~&~a ~a (~,1f s)~%" (if problem "FAIL" "ok  ") what
             (/ (- (get-internal-real-time) start) internal-time-units-per-second))
-    (when problem
-      (format t "      ~a~%" problem)
-      (push (list what problem) *smoke-failures*))
+    (if problem
+        (progn (format t "      ~a~%" problem)
+               (push (list what problem) *smoke-failures*))
+        (incf *smokes-passed*))
     (null problem)))
 
 (defun http-port ()
@@ -4519,7 +4526,18 @@ loaded) its page too."
     (when (member :prompt-lab loaded)
       (smoke-prompt-lab (and (member :prompt-lab-sheet loaded) t))))
   (setq *smoke-failures* (nreverse *smoke-failures*))
-  (format t "~&~%Smoke run: ~a failure~:p.~%" (length *smoke-failures*))
+  (format t "~&~%")
   (dolist (f *smoke-failures*) (format t "~&FAILED: ~a~%" (first f)))
+  ;; what the run wrote to error output is let out first, so that it
+  ;; does not come after the tally where the two share a log
+  (ignore-errors (finish-output *error-output*))
+  ;; the run's own tally, its last line.  The systems are said again
+  ;; beside the smokes: each prints a line that starts with ok as it
+  ;; loads, as each smoke does, and a count of such lines is the two
+  ;; together
+  (format t "~&Smoke run: ~d passed, ~d failed, ~d in all; ~d of ~d systems loaded clean.~%"
+          *smokes-passed* (length *smoke-failures*)
+          (+ *smokes-passed* (length *smoke-failures*))
+          (- (length systems) (length *failures*)) (length systems))
   (finish-output)
   (uiop:quit (if (or *failures* *smoke-failures*) 1 0)))
