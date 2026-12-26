@@ -3986,6 +3986,30 @@ loaded) its page too."
                           (most (symbol-value (lab '#:*max-sessions-per-address*))))
                      (setf (symbol-value (lab '#:*max-sessions-per-address*)) (+ most 100))
                      (flet ((call (fn &rest args) (apply #'uiop:symbol-call :prompt-lab fn args))
+                            (builder-form (name systems)
+                              ;; what prompt-lab/image/build.lisp gives make-gdl-app as
+                              ;; its post-load form for deployment NAME: made by the
+                              ;; builder's own function, taken from that file as it is
+                              ;; read (loading the file would start a build), then
+                              ;; printed and read back with CL-USER current, as the
+                              ;; build's script is written and its child Lisp reads it
+                              (let* ((maker (with-open-file (in (merge-pathnames "prompt-lab/image/build.lisp" *demos-dir*))
+                                              (let ((*package* (find-package :gdl-user)) (*read-eval* nil))
+                                                (loop for form = (read in nil in)
+                                                      until (eq form in)
+                                                      when (and (consp form) (eq (first form) 'defun)
+                                                                (string-equal (second form) "build-post-load-form"))
+                                                        return form))))
+                                     (root (symbol-value (lab '#:*deployed-root*)))
+                                     (form (if maker
+                                               (funcall (compile nil (list* 'lambda (cddr maker)))
+                                                        name (and root (namestring root)) systems)
+                                               (error "the image builder has no build-post-load-form"))))
+                                (let ((*package* (find-package :common-lisp-user))
+                                      (*print-pretty* t) (*print-case* :downcase)
+                                      (*print-length* nil) (*print-level* nil) (*print-circle* nil)
+                                      (*print-escape* t) (*print-readably* nil))
+                                  (read-from-string (prin1-to-string form)))))
                             (open-app ()
                               ;; a session whose file the model door is told is a web app
                               (let* ((opened (json-of :post (door "session") :json (table)))
@@ -4027,8 +4051,9 @@ loaded) its page too."
                                 (error "a builder took a system it does not allow"))
                               (when (symbol-value (lab '#:*image-deployment*))
                                 (error "a build that stopped left its deployment in the Lisp"))
-                              ;; built: this Lisp holds the one deployment
-                              (let ((image (call :preload-deployment! name :house-systems (list "demos-common"))))
+                              ;; built, by the form the image builder hands its child
+                              ;; Lisp: this Lisp holds the one deployment
+                              (let ((image (eval (builder-form name (list "demos-common")))))
                                 (unless (and (equal (getf image :name) name)
                                              (equal (getf image :stamp) (call :deployment-stamp name)))
                                   (error "the built deployment is not named with its stamp: ~s" image)))

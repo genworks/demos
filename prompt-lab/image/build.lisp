@@ -32,7 +32,7 @@
 (in-package :gdl-user)
 
 ;;; Before any form below is read: the build names UIOP.
-(unless (find-package "ASDF") (load-quicklisp))
+(unless (find-package :asdf) (load-quicklisp))
 
 (defun build-setting (name &optional required?)
   (let* ((value (uiop:getenv name))
@@ -52,6 +52,16 @@ each of ROOTS."
                                                                     :defaults asd)))
                                        (directory (merge-pathnames pattern root)))))
    :test #'string= :from-end t))
+
+(defun build-post-load-form (name root house-systems)
+  "The form the child Lisp evaluates once the lab is loaded: deployment
+NAME under ROOT compiled into it, standing on HOUSE-SYSTEMS at most.  The
+Lisp that runs this file has no lab, so nothing of the lab's is named by
+a symbol read here; the package and the function go as keywords, which
+the child's own reader names as it names every symbol, whatever case it
+keeps them in."
+  `(uiop:symbol-call :prompt-lab :preload-deployment!
+                     ,name :root ,root :house-systems ',house-systems))
 
 (let* ((demos (uiop:ensure-directory-pathname (build-setting "DEMOS_DIR" t)))
        (monocle (let ((given (build-setting "MONOCLE_DIR")))
@@ -77,10 +87,8 @@ each of ROOTS."
    ;; the page's own files, served from beside the executable
    :static-folders (list (cons (merge-pathnames "prompt-lab/static/" demos) "static/prompt-lab/")
                          (cons (merge-pathnames "css/" demos) "static/demos-css/"))
-   ;; read in the child after the lab is loaded; the parent has no such
-   ;; package, so the function is named by strings
-   :post-load-form `(funcall (intern "PRELOAD-DEPLOYMENT!" (find-package "PROMPT-LAB"))
-                             ,name :root ,root :house-systems ',house-systems)
+   ;; read in the child after the lab is loaded
+   :post-load-form (build-post-load-form name root house-systems)
    :restart-app-function "prompt-lab:serve-deployment")
   (format t "~&Built ~a~%" destination)
   (finish-output))
