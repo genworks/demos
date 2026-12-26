@@ -80,7 +80,7 @@ way.  Sets *image-deployment* and answers it."
             (dolist (system (record-systems record))
               (unless (member system *house-systems* :test #'string=)
                 (error "Deployment ~a stands on ~a, which this builder does not allow." name system))
-              (asdf:load-system system))
+              (uiop:symbol-call :asdf :load-system system))
             (let ((deployed (ensure-deployed name)))
               (unless (and deployed (app-defined? deployed))
                 (error "Deployment ~a did not compile." name)))
