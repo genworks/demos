@@ -887,16 +887,28 @@ it asks again every few seconds."
 (defun model-toll-return (req ent)
   "GET <prefix>/toll-return?deployed=&format=&payment=: the visitor is back
 from Stripe; the grant is minted when the gate says the payment settled."
-  (multiple-value-bind (record format) (model-toll-request req)
+  (multiple-value-bind (record format toll) (model-toll-request req)
     (let ((payment (query-value req "payment")))
       (cond ((null record) (refuse req ent net.aserve:*response-not-found* "~a" format))
             ((not (payment-id? payment)) (refuse req ent "No payment named."))
             (t
              (let ((name (gethash "name" record)))
                (multiple-value-bind (paid? word) (monocle:settle-toll! (lab-house) name payment)
-                 (if paid?
-                     (grant-and-go req ent name format payment)
-                     (confirming-page req ent (format nil "~a/viewer?deployed=~a" *url-prefix* name) word)))))))))
+                 (cond ((not paid?)
+                        (confirming-page req ent (format nil "~a/viewer?deployed=~a" *url-prefix* name) word))
+                       ((not (paid-for-toll? word toll)) (refuse req ent "That payment was for something else."))
+                       (t (grant-and-go req ent name format payment))))))))))
+
+(defun paid-for-toll? (word toll)
+  "True when WORD, the gate's answer about a settled payment
+(settle-toll!'s second value), says it paid for TOLL (a toll's plist):
+the payment was opened for the toll of that key.  A payment for something
+else at the same deployment -- another toll, a pack of the balance --
+pays for no toll, and neither does a yes that says nothing of the
+payment."
+  (and (hash-table-p word) (consp toll) (getf toll :key)
+       (let ((paid (gethash "toll" word)))
+         (and (stringp paid) (string-equal paid (string (getf toll :key)))))))
 
 ;;
 ;; THE PURSE: a prepaid balance per app per visitor, from which EVERY toll
@@ -917,8 +929,9 @@ from Stripe; the grant is minted when the gate says the payment settled."
 ;; cookie pl-purse-<name> and purse=<id> on the page's address.  A draw is
 ;; a line of its own in the books (kind draw: no money moves), for the
 ;; author's record of what each toll takes.  A payment credits ONE purse,
-;; once (credit-purse!), by what the books say it paid for where this
-;; runtime keeps them (paid-pack-cents).  A pack refunded or disputed
+;; once (credit-purse!), by what the gate says it paid for, and the books
+;; where this runtime keeps them (paid-pack-cents): the address the
+;; visitor comes back on is never asked.  A pack refunded or disputed
 ;; at Stripe empties the purse it was credited to, once, on the runtime
 ;; that keeps the books and the purses both (take-back-refunded-packs!);
 ;; a hosted runtime's purses wait for the purse to move to the gate.
@@ -1266,24 +1279,50 @@ gate says the payment settled, and the purse handed over."
             ((not (and (integerp pack) (member pack *balance-packs*))) (refuse req ent "No such pack."))
             ((not (payment-id? payment)) (refuse req ent "No payment named."))
             (t (multiple-value-bind (paid? word) (monocle:settle-toll! (lab-house) name payment)
-                 (cond ((not paid?) (confirming-page req ent back word))
-                       ;; a payment that was no pack of this deployment's buys no balance
-                       ((eq (paid-pack-cents name payment) :none) (refuse req ent "No such pack."))
-                       (t
-                        (multiple-value-bind (id fresh?)
-                            ;; what the payment was for, by the books; the address's
-                            ;; word only on a runtime that keeps none
-                            (credit-purse! (request-purse req name) name (or (paid-pack-cents name payment) pack) payment)
-                          (when app (the-object app (set-slot! :purse-id id)))
-                          (pay-carried-toll! req ent record app id back fresh?))))))))))
+                 (let ((cents (and paid? (paid-pack-cents name payment word))))
+                   (cond ((not paid?) (confirming-page req ent back word))
+                         ;; a payment that was no pack of this deployment's buys no
+                         ;; balance, and neither does one nobody can vouch for
+                         ((not (integerp cents)) (refuse req ent "No such pack."))
+                         (t
+                          (multiple-value-bind (id fresh?)
+                              ;; what the payment was for, as the gate and the books
+                              ;; say: never what the address says
+                              (credit-purse! (request-purse req name) name cents payment)
+                            (when app (the-object app (set-slot! :purse-id id)))
+                            (pay-carried-toll! req ent record app id back fresh?)))))))))))
 
-(defun paid-pack-cents (name payment)
+(defun paid-pack-cents (name payment &optional word)
   "What the pack of deployment NAME's balance that PAYMENT (the gate's id)
-paid for cost, in cents, as this lab's books say: the address a visitor
-comes back on names a pack too, and is not believed where the books can
-say.  :none when the books hold PAYMENT and it was no pack of NAME's (a
-toll, another deployment's); nil when they do not hold it (a runtime that
-keeps no books)."
+paid for cost, in cents.  Two can say: the gate, in its own answer about
+the payment (WORD, settle-toll!'s second value: its deployment NAME, its
+toll the balance, its cents), on every runtime; and this lab's books,
+where the runtime keeps them and they hold the payment.  The gate's
+figure is the one credited.  The address a visitor comes back on names a
+pack too, and is never believed.  :none when either says PAYMENT was no
+pack of NAME's (a toll, another deployment's); nil when neither can say."
+  (let ((gate (gate-pack-cents name word))
+        (books (booked-pack-cents name payment)))
+    (cond ((or (eq gate :none) (eq books :none)) :none)
+          (t (or gate books)))))
+
+(defun gate-pack-cents (name word)
+  "The cents of a pack of deployment NAME's balance as WORD, the gate's
+answer about a settled payment, has them; :none when WORD is of another
+payment than such a pack; nil when WORD is no answer of the gate's."
+  (when (hash-table-p word)
+    (let ((cents (gethash "cents" word)))
+      (if (and (equal (gethash "deployment" word) name)
+               (string-equal (let ((toll (gethash "toll" word))) (if (stringp toll) toll "")) "balance")
+               (integerp cents) (plusp cents))
+          cents
+          :none))))
+
+(defun booked-pack-cents (name payment)
+  "The cents of a pack of deployment NAME's balance that PAYMENT paid for,
+as this lab's books say; :none when the books hold PAYMENT and it was no
+pack of NAME's; nil when they do not hold it (a runtime that keeps no
+books)."
   (let ((line (find-if #'(lambda (line)
                            (and (equal (gethash "payment" line) payment) (monocle:payment-line? line)))
                        (ignore-errors (revenue-lines)))))
@@ -1374,7 +1413,6 @@ every few seconds."
         ((query-value req "deployed") (model-toll-return req ent))
         (t
          (multiple-value-bind (app key toll) (toll-app req)
-           (declare (ignore toll))
            (let ((payment (query-value req "payment")))
              (cond ((null app) (refuse req ent net.aserve:*response-not-found* "~a" key))
                    ((not (payment-id? payment)) (refuse req ent "No payment named."))
@@ -1382,10 +1420,14 @@ every few seconds."
                    (t
                     (multiple-value-bind (paid? word)
                         (monocle:settle-toll! (lab-house) (the-object app deployment-name) payment)
-                      (cond (paid?
+                      (cond ((not paid?) (confirming-page req ent (the-object app url) word))
+                            ;; the payment the gate holds is for this toll, not
+                            ;; for another of the app's or a pack of its balance
+                            ((not (paid-for-toll? word toll))
+                             (refuse req ent "That payment was for something else."))
+                            (t
                              (the-object app (grant-toll! key))
-                             (redirect-to req ent (the-object app url)))
-                            (t (confirming-page req ent (the-object app url) word)))))))))))
+                             (redirect-to req ent (the-object app url))))))))))))
 
 (defun model-toll-pay (req ent)
   "POST <prefix>/toll-pay (deployed, format): a deployed model's priced

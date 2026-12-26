@@ -3280,6 +3280,88 @@ loaded) its page too."
                                 (error "another deployment's pack reads as this one's"))
                               (when (call :paid-pack-cents name "ci-payment-not-booked")
                                 (error "a payment the books lack reads as a pack"))
+                              ;; and what the gate says it paid for, which is all a
+                              ;; runtime with no books has
+                              (let ((word (table "deployment" name "toll" "balance" "cents" 1000)))
+                                (unless (eql (call :paid-pack-cents name "ci-payment-not-booked" word) 1000)
+                                  (error "the gate's $10 pack reads as ~s"
+                                         (call :paid-pack-cents name "ci-payment-not-booked" word)))
+                                (unless (eq (call :paid-pack-cents "ci-smoke-another" "ci-payment-not-booked" word) :none)
+                                  (error "the gate's pack of one deployment reads as another's"))
+                                (unless (eq (call :paid-pack-cents name "ci-payment-not-booked"
+                                                  (table "deployment" name "toll" "svg" "cents" 500))
+                                            :none)
+                                  (error "the gate's toll reads as a pack"))
+                                ;; the books' no stands, whatever the gate's answer
+                                (unless (eq (call :paid-pack-cents name "ci-toll-payment" word) :none)
+                                  (error "a payment the books hold as a toll reads as a pack"))
+                                ;; a yes with nothing said of the payment is nobody's word
+                                (when (call :paid-pack-cents name "ci-payment-not-booked" t)
+                                  (error "a bare yes reads as a pack")))
+                              ;; through the door, on a runtime with no books and a gate
+                              ;; stood in for here: the pack on the address is never
+                              ;; what is credited
+                              (let* ((ask (lab '#:gate-ask))
+                                     (real-ask (fdefinition ask))
+                                     (provider (symbol-value (lab '#:*toll-provider*)))
+                                     (books? (symbol-value (lab '#:*books?*)))
+                                     (held (table "status" "paid" "deployment" name "toll" "balance" "cents" 1000)))
+                                (labels ((visit (path)
+                                           ;; not followed: where it sends is not the question
+                                           (net.aserve.client:do-http-request
+                                               (format nil "http://127.0.0.1:~a~a" (http-port) path)
+                                             :method :get :redirect nil :timeout 60))
+                                         (back (pack payment)
+                                           (visit (format nil "~a/toll-return?deployed=~a&pack=~a&payment=~a"
+                                                          prefix name pack payment)))
+                                       (credited (payment)
+                                         (loop for p being the hash-values of (symbol-value (lab '#:*purses*))
+                                               when (member payment (getf p :payments) :test #'equal)
+                                                 return (getf p :topped))))
+                                  (unwind-protect
+                                       (progn
+                                         (setf (symbol-value (lab '#:*toll-provider*)) :stripe
+                                               (symbol-value (lab '#:*books?*)) nil
+                                               (fdefinition ask)
+                                               (lambda (door plist)
+                                                 (declare (ignore plist))
+                                                 (if (equal door "payment") (values held 200) (values nil 503))))
+                                         ;; a $10 pack paid, a $100 pack named on the way back
+                                         (back 10000 "ci_gate_pack_1")
+                                         (unless (eql (credited "ci_gate_pack_1") 1000)
+                                           (error "a $10 pack named as $100 on the way back was credited ~a"
+                                                  (credited "ci_gate_pack_1")))
+                                         ;; a payment made at another deployment
+                                         (setf (gethash "deployment" held) "ci-smoke-another")
+                                         (back 1000 "ci_gate_pack_2")
+                                         (when (credited "ci_gate_pack_2")
+                                           (error "another deployment's payment was credited here"))
+                                         ;; a payment for a toll of this one
+                                         (setf (gethash "deployment" held) name
+                                               (gethash "toll" held) "svg"
+                                               (gethash "cents" held) 500)
+                                         (back 1000 "ci_gate_pack_3")
+                                         (when (credited "ci_gate_pack_3")
+                                           (error "a toll's payment was credited as a pack"))
+                                         ;; and the other way about: a priced file opens for
+                                         ;; the payment made for it, not for a pack's
+                                         (flet ((file-back (payment)
+                                                  (visit (format nil "~a/toll-return?deployed=~a&format=svg&payment=~a"
+                                                                 prefix name payment))
+                                                  (call :grant-for-payment payment)))
+                                           (unless (file-back "ci_gate_toll_4")
+                                             (error "the payment for a priced file did not open it"))
+                                           (setf (gethash "toll" held) "balance"
+                                                 (gethash "cents" held) 1000)
+                                           (when (file-back "ci_gate_pack_5")
+                                             (error "a pack's payment opened a priced file"))
+                                           (setf (gethash "deployment" held) "ci-smoke-another"
+                                                 (gethash "toll" held) "svg")
+                                           (when (file-back "ci_gate_toll_6")
+                                             (error "another deployment's payment opened a priced file"))))
+                                    (setf (fdefinition ask) real-ask
+                                          (symbol-value (lab '#:*toll-provider*)) provider
+                                          (symbol-value (lab '#:*books?*)) books?))))
                               t)
                          (setf (gethash "end_user_topup_least_cents" rates) least)
                          (http :post (door "undeploy") :headers headers :json (table "name" name)))))))
