@@ -200,9 +200,10 @@ the apps host -- are hosts where pages that visitors' prompts wrote run,
 and count as apps' hosts.")
 
 (defun app-host? (host)
-  "True when HOST (lower case, no port) is an app's: under a per-deployment
-*app-origin*, any host that fits its pattern with one label for the name,
-but the house's own (*house-host-labels*); under a single one, that host."
+  "True when HOST (one host's name, plain-host-name) is an app's: under a
+per-deployment *app-origin*, every host that fits its pattern, whatever
+stands where the name does, but the house's own (*house-host-labels*);
+under a single one, that host."
   (and (stringp host) (plusp (length host))
        (let* ((pattern (app-origin-host "{name}"))
               (at (and pattern (app-origin-pattern?) (search "{name}" pattern))))
@@ -213,9 +214,7 @@ but the house's own (*house-host-labels*); under a single one, that host."
                (and (> end (length head))
                     (string= head host :end2 (length head))
                     (string= tail host :start2 end)
-                    (let ((label (subseq host (length head) end)))
-                      (and (not (find #\. label))
-                           (not (member label *house-host-labels* :test #'string-equal))))))
+                    (not (member (subseq host (length head) end) *house-host-labels* :test #'string-equal))))
              (equal host pattern)))))
 
 (defun apps-use? (rest deployed?)
@@ -234,26 +233,88 @@ a deployed model's viewer and downloads do."
 (defun request-names-deployment? (req)
   "True when REQ's address carries deployed=<name>.  Read from the address
 itself: the filter runs ahead of every door and leaves the request's body
-for the door to read."
+for the door to read.  A query that cannot be read names no deployment:
+one with an escape cut short is not handed to the reader at all (it does
+not come back from some of those), and whatever else the reader signals
+is taken the same way."
   (let* ((query (net.uri:uri-query (net.aserve:request-uri req)))
-         (value (and (stringp query)
-                     (cdr (assoc "deployed" (net.aserve:form-urlencoded-to-query query) :test #'string-equal)))))
+         (value (and (stringp query) (well-escaped? query)
+                     (cdr (assoc "deployed"
+                                 (handler-case (net.aserve:form-urlencoded-to-query query)
+                                   (serious-condition () nil))
+                                 :test #'string-equal)))))
     (and (stringp value) (plusp (length value)))))
 
+(defun well-escaped? (text)
+  "True when every % in TEXT is followed by two hexadecimal digits."
+  (loop for at = (position #\% text) then (position #\% text :start (+ at 3))
+        while at
+        always (and (< (+ at 2) (length text))
+                    (digit-char-p (char text (+ at 1)) 16)
+                    (digit-char-p (char text (+ at 2)) 16))))
+
+(defun lab-address? (path)
+  "The rest of PATH, a request's decoded path, after the lab's prefix when
+PATH is the prefix or under it; else nil."
+  (let ((end (length *url-prefix*)))
+    (and (stringp path) (plusp end)
+         (>= (length path) end)
+         (string= *url-prefix* path :end2 end)
+         (or (= (length path) end) (char= (char path end) #\/))
+         (subseq path end))))
+
+;;
+;; The lab's pages live outside the prefix too: a page the lab makes is
+;; served at /sessions/<instance>/, an address the web server answers on
+;; every host.  An app's page and a deployed model's viewer live there as
+;; well, so the address cannot be closed: the filter looks at whose page
+;; the instance is.  (The calls a page makes after it has loaded name
+;; their instance in the request's body, which the filter does not read.)
+;;
+
+(defun lab-own-page? (object)
+  "True for a page that is the lab's own and no app's: the sheet, its
+listing, and the viewer unless it shows a deployed model and nothing
+else (a viewer that names a session or a replay shows that)."
+  (flet ((a (type) (and (find-class type nil) (typep object type)))
+         (named? (value) (and (stringp value) (plusp (length value)))))
+    (and (or (a 'lab-sheet) (a 'lab-listing)
+             (and (a 'viewer)
+                  (not (and (named? (the-object object deployed-name))
+                            (not (named? (the-object object session-id)))
+                            (not (named? (the-object object replay-id)))))))
+         t)))
+
+(defun instance-address? (path)
+  "The instance PATH, a request's decoded path, names when it is a page
+instance's address, /sessions/<instance>/...; else nil."
+  (and (stringp path) (> (length path) 10) (string= "/sessions/" path :end2 10)
+       (let ((id (subseq path 10 (position #\/ path :start 10))))
+         (and (<= 1 (length id) 128) id))))
+
 (defun app-host-filter (req)
-  "The web server's filter: a request under the lab's prefix on an app's
-host, for a path apps do not use, goes to lab-elsewhere-door."
-  (ignore-errors
-   (let ((path (net.aserve::request-decoded-uri-path req))
-         (end (length *url-prefix*)))
-     (when (and (app-origin-for nil)
-                (stringp path) (plusp end)
-                (>= (length path) end)
-                (string= *url-prefix* path :end2 end)
-                (or (= (length path) end) (char= (char path end) #\/))
-                (app-host? (request-host req))
-                (not (apps-use? (subseq path end) (request-names-deployment? req))))
-       (setf (net.aserve::request-decoded-uri-path req) "/lab-elsewhere"))))
+  "The web server's filter.  On an app's host, a request under the lab's
+prefix for a path apps do not use, and a request for a page instance that
+is the lab's own, go to lab-elsewhere-door.  So does one the filter fails
+to judge: it lets nothing through that it could not read."
+  (when (app-origin-for nil)
+    (let* ((path (ignore-errors (net.aserve::request-decoded-uri-path req)))
+           (rest (lab-address? path))
+           (instance (and (not rest) (instance-address? path))))
+      (when (and (or rest instance)
+                 (handler-case
+                     (and (app-host? (request-host req))
+                          (if rest
+                              (not (apps-use? rest (request-names-deployment? req)))
+                              ;; the table's keys are keywords: a name that is none
+                              ;; yet is no instance's, and is not made one here
+                              (let* ((key (find-symbol instance :keyword))
+                                     (page (and key (first (gethash key gwl::*instance-hash-table*)))))
+                                (and page (lab-own-page? page)))))
+                   ;; running out of room is no error, and is as much a
+                   ;; failure to judge
+                   (serious-condition () t)))
+        (setf (net.aserve::request-decoded-uri-path req) "/lab-elsewhere"))))
   nil)
 
 (defun lab-elsewhere-door (req ent)

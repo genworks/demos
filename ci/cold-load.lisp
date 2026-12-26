@@ -3229,6 +3229,22 @@ loaded) its page too."
                                 (http method path
                                       :headers (and host (list (cons "X-Cyclops-Forwarded-Host" host)))
                                       :json (and (eq method :post) (table))))
+                              (raw (host target)
+                                ;; GET TARGET for a visitor at HOST, the bytes as written
+                                ;; here, which a client that tidies an address would not
+                                ;; send: the status
+                                (let ((socket (socket:make-socket :remote-host "127.0.0.1" :remote-port (http-port)
+                                                                  :format :bivalent))
+                                      (end (coerce (list (code-char 13) (code-char 10)) 'string)))
+                                  (unwind-protect
+                                       (progn
+                                         (format socket "GET ~a HTTP/1.0~aHost: 127.0.0.1~aX-Cyclops-Forwarded-Host: ~a~a~a"
+                                                 target end end host end end)
+                                         (force-output socket)
+                                         (let ((line (read-line socket nil "")))
+                                           (and (> (length line) 11)
+                                                (parse-integer line :start 9 :end 12 :junk-allowed t))))
+                                    (close socket))))
                               (hosts (expected names)
                                 (dolist (name names)
                                   (unless (eq expected (and (call :app-host? name) t))
@@ -3243,6 +3259,18 @@ loaded) its page too."
                                                     (symbol-value (lab '#:*reserved-deployment-names*))
                                                     :test #'string=)))
                          (when stray (error "a deployment may take the name of the house's host ~a" (first stray))))
+                       ;; one name for every spelling of a host
+                       (loop for (said name) in '(("ci-any.example.test" "ci-any.example.test")
+                                                  ("CI-Any.Example.Test" "ci-any.example.test")
+                                                  ("ci-any.example.test:8443" "ci-any.example.test")
+                                                  ("ci-any.example.test." "ci-any.example.test")
+                                                  ("ci-any.example.test..:80" "ci-any.example.test")
+                                                  ("ci-any.example.test, lab.example.test" "ci-any.example.test")
+                                                  (" lab.example.test ,ci-any.example.test" "lab.example.test")
+                                                  (", ,ci-any.example.test" "ci-any.example.test")
+                                                  ("" "") (" , " ""))
+                             do (unless (equal (call :plain-host-name said) name)
+                                  (error "the host said as ~s is taken for ~s" said (call :plain-host-name said))))
                        (paths t nil '("/d/x" "/d/x/toll-pay" "/d/x/files/a.png" "/static/a.css" "/app-static/demo/css/a.css"
                                       "/sluice-static/tokens.css" "/app" "/app-files" "/app-file" "/toll-pay" "/toll-return"
                                       "/host-topup" "/host-settle" "/host-return"))
@@ -3262,9 +3290,11 @@ loaded) its page too."
                               ;; a host for each
                               (setf (symbol-value (lab '#:*app-origin*)) "https://{name}.example.test")
                               (hosts t '("ci-any.example.test" "preview.example.test" "apps.example.test"
-                                         "pl-0123456789.example.test"))
+                                         "pl-0123456789.example.test"
+                                         ;; whatever stands where the name does, but the house's own
+                                         "a.b.example.test" "x.lab.example.test"))
                               (hosts nil '("lab.example.test" "www.example.test" "admin.example.test" "example.test"
-                                           ".example.test" "a.b.example.test" "ci-any.example.test.other.test"
+                                           ".example.test" "ci-any.example.test.other.test"
                                            "ci-any.other.test" ""))
                               ;; through the server, as the proxies name the visitor's host
                               (dolist (host '("ci-any.example.test" "preview.example.test"))
@@ -3282,7 +3312,53 @@ loaded) its page too."
                                     (error "a static file answered ~a on ~a" status host)))
                                 (multiple-value-bind (body status) (ask host :get (format nil "~a/d/ci-no-such-app" prefix))
                                   (unless (and (eql status 404) (search "Nothing is deployed" body))
-                                    (error "a deployment's address on ~a answered ~a, not the deployments' door" host status))))
+                                    (error "a deployment's address on ~a answered ~a, not the deployments' door" host status)))
+                                ;; a query nothing can read opens no door of the lab's
+                                (dolist (query '("%zz" "a=%E0%A4%A" "deployed=%" "deployed=x%2" "deployed=x&a=%"))
+                                  (dolist (path (list config (format nil "~a/viewer" prefix)))
+                                    (let ((status (raw host (format nil "~a?~a" path query))))
+                                      (unless (eql status 404)
+                                        (error "~a?~a answered ~a on ~a" path query status host)))))
+                                ;; and every spelling of the host is that host
+                                (dolist (spelling (list (format nil "~a." host)
+                                                        (format nil "~a.:8443" host)
+                                                        (string-upcase host)
+                                                        (format nil "~a, lab.example.test" host)
+                                                        (format nil " , ~a" host)))
+                                  (let ((status (nth-value 1 (ask spelling :get config))))
+                                    (unless (eql status 404)
+                                      (error "the lab's own door answered ~a for a visitor at ~s" status spelling)))))
+                              (unless (eql 404 (raw "ci-any.example.test" config))
+                                (error "a request written out by hand is not answered as the client's are"))
+                              (unless (eql 200 (raw "lab.example.test" config))
+                                (error "the lab's own door did not answer a request written out by hand on its own host"))
+                              ;; the lab's own pages live outside the prefix, at their
+                              ;; instances' addresses, which an app's host answers for an
+                              ;; app's pages alone
+                              (dolist (entry (append (and sheet? (list prefix))
+                                                     (list (format nil "~a/viewer?session=~a" prefix session))))
+                                (multiple-value-bind (body status page) (http :get entry)
+                                  (declare (ignore body))
+                                  (unless (and (eql status 200) (eql 0 (search "/sessions/" page)))
+                                    (error "~a did not open a page at an address of its own: ~a, ~a" entry status page))
+                                  (dolist (host '("ci-any.example.test" "preview.example.test"))
+                                    (let ((status (raw host page)))
+                                      (unless (eql status 404)
+                                        (error "the lab's own page ~a answered ~a on ~a" entry status host))))
+                                  (dolist (host '("lab.example.test" "ci-any.other.test"))
+                                    (let ((status (raw host page)))
+                                      (unless (eql status 200)
+                                        (error "the lab's own page ~a answered ~a on ~a" entry status host))))))
+                              ;; an app's page and a deployed model's viewer are theirs
+                              (let ((app (gdl:make-object (lab '#:web-app)))
+                                    (shown (gdl:make-object (lab '#:viewer) :query-toplevel '(("deployed" . "ci-shown"))))
+                                    (lab-viewer (gdl:make-object (lab '#:viewer) :query-toplevel '(("session" . "ci-none"))))
+                                    (both (gdl:make-object (lab '#:viewer) :query-toplevel '(("deployed" . "ci-shown")
+                                                                                             ("session" . "ci-none")))))
+                                (when (or (call :lab-own-page? app) (call :lab-own-page? shown)
+                                          (not (call :lab-own-page? lab-viewer))
+                                          (not (call :lab-own-page? both)))
+                                  (error "an app's page, a deployed model's viewer and the lab's own are not told apart")))
                               ;; the house's own host, a host elsewhere and no forwarded
                               ;; host: the lab as ever
                               (dolist (host '("lab.example.test" "ci-any.other.test" nil))
